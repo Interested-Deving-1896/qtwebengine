@@ -12,6 +12,8 @@
 #include "qwebenginesettings.h"
 #include "qwebengineview.h"
 
+using namespace Qt::StringLiterals;
+
 enum {
     LoadStarted = QWebEngineLoadingInfo::LoadStartedStatus,
     LoadStopped = QWebEngineLoadingInfo::LoadStoppedStatus,
@@ -22,6 +24,14 @@ static const QList<int> SignalsOrderOnce({ LoadStarted, LoadSucceeded});
 static const QList<int> SignalsOrderTwice({ LoadStarted, LoadSucceeded, LoadStarted, LoadSucceeded });
 static const QList<int> SignalsOrderOnceFailure({ LoadStarted, LoadFailed });
 static const QList<int> SignalsOrderTwiceWithFailure({ LoadStarted, LoadSucceeded, LoadStarted, LoadFailed });
+
+namespace {
+void registerUrlScheme()
+{
+    ResourceHandler::registerUrlScheme();
+}
+}
+Q_CONSTRUCTOR_FUNCTION(registerUrlScheme)
 
 class TestPage : public QWebEnginePage
 {
@@ -65,6 +75,7 @@ class tst_LoadSignals : public QObject
 public Q_SLOTS:
     void initTestCase();
     void init();
+    void cleanupTestCase();
 
 private Q_SLOTS:
     void monotonicity();
@@ -84,8 +95,6 @@ private Q_SLOTS:
     void errorPageTriggered();
 
 private:
-    void clickLink(QPoint linkPos);
-
     QWebEngineProfile profile;
     TestPage page{&profile};
     QWebEngineView view;
@@ -99,10 +108,20 @@ private:
 
 void tst_LoadSignals::initTestCase()
 {
+    ResourceHandler* resourceHandler = new ResourceHandler;
+    profile.installUrlSchemeHandler(ResourceHandler::schemeName, resourceHandler);
+
     view.setPage(&page);
     view.resize(640, 480);
     view.show();
     QVERIFY(QTest::qWaitForWindowExposed(&view));
+}
+
+void tst_LoadSignals::cleanupTestCase()
+{
+    auto* resourceHandler = profile.urlSchemeHandler(ResourceHandler::schemeName);
+    profile.removeAllUrlSchemeHandlers();
+    delete resourceHandler;
 }
 
 void tst_LoadSignals::init()
@@ -115,14 +134,6 @@ void tst_LoadSignals::init()
     }
     resetSpies();
     page.reset();
-}
-
-void tst_LoadSignals::clickLink(QPoint linkPos)
-{
-    // Simulate left-clicking on link.
-    QTRY_VERIFY(view.focusProxy());
-    QWidget *renderWidget = view.focusProxy();
-    QTest::mouseClick(renderWidget, Qt::LeftButton, {}, linkPos);
 }
 
 /**
@@ -186,7 +197,9 @@ void tst_LoadSignals::loadStartedAndFinishedCountClick()
     QVERIFY(loadFinishedSpy[0][0].toBool());
     resetSpies();
 
-    clickLink(QPoint(10, 10));
+    QTRY_VERIFY(view.focusProxy());
+    QTest::mouseClick(view.focusProxy(), Qt::LeftButton, { },
+                      elementCenter(view.page(), u"link"_s));
     if (numberOfSignals > 0) {
         QTRY_COMPARE(loadStartedSpy.size(), numberOfSignals);
         QTRY_COMPARE(loadFinishedSpy.size(), numberOfSignals);
@@ -380,7 +393,7 @@ void tst_LoadSignals::numberOfStartedAndFinishedSignalsIsSame()
                      ? "" : (imageFromServer ? serverImage.toEncoded() : imageResourceUrl));
 
     auto html = "<html><head><link rel='icon' href='data:,'></head><body>"
-                "%1" "<form method='GET' name='hiddenform' action='qrc:///resources/page1.html' />"
+                "%1" "<form method='GET' name='hiddenform' action='resources:/page1.html' />"
                 "<script language='javascript'>document.forms[0].submit();</script>"
                 "</body></html>";
     view.page()->setHtml(QString(html).arg(imageUrl.isEmpty() ? "" : "<img src='" + imageUrl + "'>"));

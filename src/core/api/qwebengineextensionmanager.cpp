@@ -12,29 +12,28 @@ QT_BEGIN_NAMESPACE
 
 /*!
     \class QWebEngineExtensionManager
-    \brief The QWebEngineExtensionManager class allows applications to install and load Chrome
-   extensions from the filesystem.
+    \brief The QWebEngineExtensionManager class allows applications to access Chrome/Firefox
+     extension-compatible interfaces through managed packages.
 
     \since 6.10
     \inmodule QtWebEngineCore
 
-    QWebEngineExtensionManager can load or install Chrome extensions.
-    Extensions can be loaded via \l loadExtension. Extensions loaded this way are not
-    remembered by the associated profile and has to be manually loaded in every new browsing
-    session. To preserve extensions between browsing sessions, applications can install zipped or
-    unpacked extensions via \l installExtension. In this case the manager will unpack the extension
-    to the profile's directory and load it from there. Installed extensions are always loaded at
-    startup, after the profile is initialized.
+    QWebEngineExtensionManager exposes interfaces compatible with the Chrome/Firefox extension platform,
+    letting applications load or install packages built against that format at runtime.
 
-    You can access the loaded extensions with \l extensions() which provides a list of \l
-    QWebEngineExtensionInfo, or connect to the manager's signals to get notified about the state of
-    the load or install processes.
+    Loading via \l loadExtension() is temporary and doesn't persist across sessions, while
+    \l installExtension() stores the package in the profile directory so it loads automatically at startup.
 
-    Each \l QWebEngineProfile has its own \l QWebEngineExtensionManager, so every page that shares
-    the same profile will share the same extensions too.
-    Extensions can't be loaded into off-the-record profiles.
+    Loaded packages can be inspected through \l extensions() property, which returns a list of
+    \l QWebEngineExtensionInfo objects, and the manager emits signals when packages are loaded, installed,
+    unloaded, or uninstalled. The \l installPath property indicates where installed packages are persisted.
 
-    \note Only ManifestV3 extensions are supported, other versions won't be loaded nor installed
+    Only the ManifestV3 specification is supported — packages using other manifest versions are rejected outright.
+    This capability is not available for off-the-record profiles. Every profile ships with two built-in components,
+    Google Hangouts and the Chromium PDF Viewer, which can be disabled if not needed.
+
+    \note If you use this API to develop a system that allows users to install extensions at runtime, you may fall
+    under the CRA EN-304-617 rules on browser extensions.
 
     \sa QWebEngineProfile::extensionManager, QWebEngineExtensionInfo
 */
@@ -48,11 +47,11 @@ QWebEngineExtensionManager::QWebEngineExtensionManager(QtWebEngineCore::Extensio
 QWebEngineExtensionManager::~QWebEngineExtensionManager() { }
 
 /*!
-    Loads an unpacked extension from \a path
+    Loads an unpacked extension from \a path.
 
-    The \l QWebEngineExtensionManager::loadFinished signal is emitted when an extension
+    The \l loadFinished() signal is emitted when an extension
     is loaded or the load failed. If the load succeeded \l QWebEngineExtensionInfo::isLoaded() will
-    return true otherwise \l QWebEngineExtensionInfo::error() will contain information where the
+    return \c true, otherwise \l QWebEngineExtensionInfo::error() will contain information where the
     loading process failed.
 
     Extensions are always loaded in disabled state, users have to enable them manually.
@@ -66,15 +65,15 @@ void QWebEngineExtensionManager::loadExtension(const QString &path)
 }
 
 /*!
-    Installs an extension from \a path to the profile's directory and loads it
+    Installs an extension from \a path to the profile's directory and loads it.
 
-    The \l QWebEngineExtensionManager::installFinished signal is emitted after an
+    The \l installFinished() signal is emitted after an
     extension is installed or the install failed. If the install succeeded \l
-    QWebEngineExtensionInfo::isInstalled() will return true, otherwise \l
+    QWebEngineExtensionInfo::isInstalled() will return \c true, otherwise \l
     QWebEngineExtensionInfo::error() will contain information how the install process failed.
 
-    Extensions are loaded in disabled state after the install succeded.
-    Installed extensions are automatically loaded at every starutup in disabled state.
+    Extensions are loaded in disabled state after the install succeeded.
+    Installed extensions are automatically loaded at every startup in disabled state.
     The install path can be queried with \l installPath().
 
     The installer is capable of installing zipped or unpacked extensions.
@@ -97,8 +96,7 @@ void QWebEngineExtensionManager::installExtension(const QString &path)
 
     Removes all the extension's data from memory.
 
-    The \l QWebEngineExtensionManager::unloadFinished signal is emitted after the unload
-    process finished.
+    The \l unloadFinished() signal is emitted after the unload process finished.
 
     \note It is also possible to unload internal extensions like Hangouts and PDF,
     but they will be loaded at next startup like other installed extensions.
@@ -107,27 +105,27 @@ void QWebEngineExtensionManager::installExtension(const QString &path)
 */
 void QWebEngineExtensionManager::unloadExtension(const QWebEngineExtensionInfo &extension)
 {
-    d_ptr->unloadExtension(extension.d_ptr->id());
+    if (extension.d_ptr)
+        d_ptr->unloadExtension(extension.d_ptr->id());
 }
 
 /*!
-    Uninstalls the \a extension
+    Uninstalls the \a extension.
 
-    Removes the extension's files from the install path and unloads
-    the extension.
-    The \l QWebEngineExtensionManager::uninstallFinished signal is emitted
-    after the process finished.
+    Removes the extension's files from the install path and unloads the extension.
+    The \l uninstallFinished() signal is emitted after the process finished.
 
     \sa QWebEngineExtensionManager::installPath(), QWebEngineExtensionInfo::isInstalled(),
     QWebEngineExtensionInfo::error()
 */
 void QWebEngineExtensionManager::uninstallExtension(const QWebEngineExtensionInfo &extension)
 {
-    d_ptr->uninstallExtension(extension.d_ptr->id());
+    if (extension.d_ptr)
+        d_ptr->uninstallExtension(extension.d_ptr->id());
 }
 
 /*!
-    Allows to turn on/off the \a extension at runtime
+    Allows to turn on/off the \a extension at runtime.
 
     The \a enabled argument determines whether the extension should be enabled or disabled.
     \note It is also possible to disable internal extensions like Hangouts and PDF.
@@ -137,8 +135,19 @@ void QWebEngineExtensionManager::uninstallExtension(const QWebEngineExtensionInf
 void QWebEngineExtensionManager::setExtensionEnabled(const QWebEngineExtensionInfo &extension,
                                                      bool enabled)
 {
-    d_ptr->setExtensionEnabled(extension.d_ptr->id(), enabled);
+    if (extension.d_ptr)
+        d_ptr->setExtensionEnabled(extension.d_ptr->id(), enabled);
 }
+
+/*!
+    \fn void QWebEngineExtensionManager::loadFinished(const QWebEngineExtensionInfo &extension)
+    \fn void QWebEngineExtensionManager::installFinished(const QWebEngineExtensionInfo &extension)
+    \fn void QWebEngineExtensionManager::unloadFinished(const QWebEngineExtensionInfo &extension)
+    \fn void QWebEngineExtensionManager::uninstallFinished(const QWebEngineExtensionInfo &extension)
+
+    Signals that are emitted when \a extension is loaded, unloaded, installed,
+    or uninstalled.
+*/
 
 /*!
     \property QWebEngineExtensionManager::installPath
@@ -161,6 +170,14 @@ QString QWebEngineExtensionManager::installPath() const
 QList<QWebEngineExtensionInfo> QWebEngineExtensionManager::extensions() const
 {
     return d_ptr->extensions();
+}
+
+/*!
+    \reimp
+*/
+bool QWebEngineExtensionManager::event(QEvent *e)
+{
+    return QObject::event(e);
 }
 
 QT_END_NAMESPACE

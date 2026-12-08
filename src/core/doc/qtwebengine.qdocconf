@@ -3,7 +3,12 @@ include($QT_INSTALL_DOCS/config/exampleurl-qtwebengine.qdocconf)
 
 project                 = QtWebEngine
 description             = Qt WebEngine Reference Documentation
+productname             = "Qt WebEngine"
 version                 = $QT_VERSION
+url                     = https://doc.qt.io/qtwebengine
+
+# Online sidebar config
+HTML.stylesheets       += style/tree_config.xml
 
 qhp.projects            = QtWebEngine
 
@@ -39,8 +44,8 @@ qhp.QtWebEngine.subprojects.manual.title = Qt WebEngine
 qhp.QtWebEngine.subprojects.manual.indexTitle = Qt WebEngine module topics
 qhp.QtWebEngine.subprojects.manual.type = manual
 
-manifestmeta.highlighted.names += "QtWebEngine/WebEngine Widgets Simple Browser Example" \
-                "QtWebEngine/WebEngine Quick Nano Browser" \
+manifestmeta.highlighted.names += "QtWebEngine/QWebEngineView in QtWidgets" \
+                "QtWebEngine/WebEngineView in Qt Quick" \
                 "QtWebEngine/Recipe Browser"
 
 tagfile                 = ../../../doc/qtwebengine/qtwebengine.tags
@@ -74,6 +79,7 @@ headerdirs  += ../../core/api \
 
 sourcedirs  += ../../core/api \
                ../../core/doc \
+               ../../core/doc/src/includes \
                ../../core/tools/webenginedriver \
                ../../webenginequick/api \
                ../../webenginequick/doc \
@@ -98,7 +104,7 @@ imagedirs += \
              images \
              ../../webenginequick/doc/images
 
-navigation.landingpage = "Qt WebEngine"
+{navigation.homepage,navigation.hometitle} = "Qt WebEngine"
 navigation.cppclassespage = "Qt WebEngine C++ Classes and Namespaces"
 navigation.qmltypespage = "Qt WebEngine QML Types"
 # Auto-generate navigation linking based on "Qt WebEngine module topics":
@@ -112,5 +118,11 @@ macro.QWE    = "Qt \\WebEngine"
 # documentation generates many of these
 spurious += "Output file already exists, overwriting .*"
 
+# Ignore incorrect link generated for attribution docs
+spurious += "Can't link to 'This is the canonical repository.'"
+
 # Enforce zero documentation warnings
-warninglimit = 2
+warninglimit = 0
+
+# Report warnings for images without alt text
+reportmissingalttextforimages = true

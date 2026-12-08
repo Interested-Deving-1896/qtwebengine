@@ -24,6 +24,7 @@ path = ["tests/auto/widgets/qwebenginepage/resources/*",
         "tests/auto/widgets/qwebengineview/resources/*",
         "tests/auto/widgets/qwebengineprofile/resources/*",
         "tests/auto/widgets/qwebengineprofilebuilder/resources/*",
+        "tests/auto/widgets/qwebenginepermission/resources/*",
         "tests/auto/widgets/qwebenginehistory/resources/*",
         "tests/auto/core/certificateerror/resources/*",
         "tests/auto/core/origins/resources/subdir/*",
@@ -42,8 +43,10 @@ path = ["tests/auto/widgets/qwebenginepage/resources/*",
         "tests/auto/httpserver/data/**",
         "tests/auto/pdfquick/multipageview/data/*",
         "tests/auto/pdfquick/pdfpageimage/data/*",
+        "tests/auto/pdfquick/scrollablepageview/data/*",
         "tests/auto/quick/qmltests/data/*",
         "tests/auto/pdf/**",
+        "tests/auto/pdfwidgets/**",
         "tests/auto/core/qwebengineglobalsettings/cert/*",
         "tests/auto/core/qwebengineurlrequestjob/*",
         "tests/auto/widgets/spellchecking/dict/*",
@@ -95,7 +98,16 @@ SPDX-FileCopyrightText = "Copyright (C) The Qt Company Ltd."
 SPDX-License-Identifier = "LicenseRef-Qt-Commercial OR BSD-3-Clause"
 
 [[annotations]]
-path = ["**/doc/images/**", "**.qdocconf", "config_help.txt"]
+path = ["**/doc/images/**",
+        "**.qdocconf",
+        "**.qdocinc",
+        "config_help.txt",
+        "src/core/doc/style/tree_config.xml",
+        "src/pdf/doc/style/tree_config.xml",
+        "SECURITY.md",
+        "CODE_OF_CONDUCT.md",
+        "CONTRIBUTING.md",
+        "**/README", "**/README.md", "**/README.txt"]
 comment = "documentation"
 precedence = "closest"
 SPDX-FileCopyrightText = "Copyright (C) The Qt Company Ltd."
@@ -121,4 +133,3 @@ precedence = "override"
 comment = "License file."
 SPDX-FileCopyrightText = "None"
 SPDX-License-Identifier = "CC0-1.0"
-

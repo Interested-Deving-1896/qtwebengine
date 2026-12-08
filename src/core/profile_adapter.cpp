@@ -1,9 +1,11 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "profile_adapter.h"
 
 #include "base/files/file_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/version_info/version_info.h"
@@ -33,7 +35,9 @@
 #include "renderer_host/user_resource_controller_host.h"
 #include "type_conversion.h"
 #include "visited_links_manager_qt.h"
+#include "web_contents_adapter.h"
 #include "web_contents_adapter_client.h"
+#include "web_contents_delegate_qt.h"
 #include "web_engine_context.h"
 
 #include <QCoreApplication>
@@ -93,22 +97,32 @@ ProfileAdapter::ProfileAdapter(const QString &storageName, const QString &dataPa
                                const QString &cachePath, HttpCacheType httpCacheType,
                                PersistentCookiesPolicy persistentCookiesPolicy,
                                int httpCacheMaximumSize,
-                               PersistentPermissionsPolicy persistentPermissionPolicy,
-                               const QList<QSslCertificate> &additionalTrustedCertificates)
+                               PersistentPermissionsPolicy persistentPermissionPolicy
+#if QT_CONFIG(ssl)
+                               ,
+                               const QList<QSslCertificate> &additionalTrustedCertificates
+#endif
+                               )
     : m_name(storageName)
     , m_offTheRecord(storageName.isEmpty())
-    , m_dataPath(dataPath.isEmpty() && !m_name.isEmpty() ? buildLocationFromStandardPath(
-                         QStandardPaths::writableLocation(QStandardPaths::AppDataLocation), m_name)
-                                                         : dataPath)
+    , m_dataPath(dataPath.isEmpty() && !m_name.isEmpty()
+                         ? buildLocationFromStandardPath(QStandardPaths::writableLocation(
+                                                                 QStandardPaths::AppDataLocation),
+                                                         m_name)
+                         : dataPath)
     , m_downloadPath(QStandardPaths::writableLocation(QStandardPaths::DownloadLocation))
-    , m_cachePath(cachePath.isEmpty() && !m_name.isEmpty() ? buildLocationFromStandardPath(
-                          QStandardPaths::writableLocation(QStandardPaths::CacheLocation), m_name)
-                                                           : cachePath)
+    , m_cachePath(cachePath.isEmpty() && !m_name.isEmpty()
+                          ? buildLocationFromStandardPath(
+                                    QStandardPaths::writableLocation(QStandardPaths::CacheLocation),
+                                    m_name)
+                          : cachePath)
     , m_httpCacheType(httpCacheType)
     , m_persistentCookiesPolicy(persistentCookiesPolicy)
     , m_persistentPermissionsPolicy(persistentPermissionPolicy)
     , m_visitedLinksPolicy(TrackVisitedLinksOnDisk)
+#if QT_CONFIG(ssl)
     , m_additionalTrustedCertificates(additionalTrustedCertificates)
+#endif
     , m_clientHintsEnabled(true)
     , m_pushServiceEnabled(false)
     , m_httpCacheMaxSize(m_name.isEmpty() ? 0 : httpCacheMaximumSize)
@@ -627,15 +641,29 @@ UserResourceControllerHost *ProfileAdapter::userResourceController()
 }
 
 void ProfileAdapter::setPermission(const QUrl &origin, QWebEnginePermission::PermissionType permissionType,
-    QWebEnginePermission::State state, content::RenderFrameHost *rfh)
+    QWebEnginePermission::State state, int childId, const std::string &serializedToken)
 {
-    static_cast<PermissionManagerQt*>(profile()->GetPermissionControllerDelegate())->setPermission(origin, permissionType, state, rfh);
+    auto token = PermissionManagerQt::deserializeToken(childId, serializedToken);
+
+    // Check if the frame token is valid, and defer to WebContentsAdapter if so
+    auto *rfh = content::RenderFrameHost::FromFrameToken(token);
+    if (rfh) {
+        static_cast<WebContentsDelegateQt *>(content::WebContents::FromRenderFrameHost(rfh)->GetDelegate())
+            ->webContentsAdapter()
+                ->setPermission(origin, permissionType, state, childId, serializedToken);
+        return;
+    }
+
+    // Otherwise, set the permission directly
+    static_cast<PermissionManagerQt *>(profile()->GetPermissionControllerDelegate())
+        ->setPermission(origin, permissionType, state, token);
 }
 
 QWebEnginePermission::State ProfileAdapter::getPermissionState(const QUrl &origin, QWebEnginePermission::PermissionType permissionType,
-    content::RenderFrameHost *rfh)
+    int childId, const std::string &serializedToken)
 {
-    return static_cast<PermissionManagerQt*>(profile()->GetPermissionControllerDelegate())->getPermissionState(origin, permissionType, rfh);
+    return static_cast<PermissionManagerQt*>(profile()->GetPermissionControllerDelegate())
+        ->getPermissionState(origin, permissionType, PermissionManagerQt::deserializeToken(childId, serializedToken));
 }
 
 QList<QWebEnginePermission> ProfileAdapter::listPermissions(const QUrl &origin, QWebEnginePermission::PermissionType permissionType)
@@ -871,7 +899,7 @@ void ProfileAdapter::reinitializeHistoryService()
 {
     Q_ASSERT(!m_offTheRecord);
     if (ensureDataPathExists()) {
-        // remove the associated services first, so we can get new ones (inited with
+        // remove the associated services first, so we can get new ones (initialized with
         // the new data paths) from the factory
         FaviconServiceFactoryQt::RemoveFromBrowserContext(m_profile.data());
         HistoryServiceFactoryQt::RemoveFromBrowserContext(m_profile.data());
@@ -921,12 +949,12 @@ QWebEngineClientCertificateStore *ProfileAdapter::clientCertificateStore()
         m_clientCertificateStore = new QWebEngineClientCertificateStore(m_profile->m_profileIOData->clientCertificateStoreData());
     return m_clientCertificateStore;
 }
-#endif
 
 QList<QSslCertificate> ProfileAdapter::additionalTrustedCertificates() const
 {
     return m_additionalTrustedCertificates;
 }
+#endif
 
 static void callbackOnIconAvailableForPageURL(std::function<void (const QIcon &, const QUrl &, const QUrl &)> iconAvailableCallback,
                                               const QUrl &pageUrl,
@@ -1024,6 +1052,17 @@ void ProfileAdapter::requestIconForIconURL(const QUrl &iconUrl,
                            touchIconsEnabled),
             m_cancelableTaskTracker.get());
 }
+
+void ProfileAdapter::setCryptoModulePasswordFunction(std::function<std::string(std::string, std::string, bool)> passwordFunction)
+{
+    m_cryptoModulePasswordFunction = std::move(passwordFunction);
+}
+
+const std::function<std::string(std::string, std::string, bool)> &ProfileAdapter::cryptoModulePasswordFunction() const
+{
+    return m_cryptoModulePasswordFunction;
+}
+
 #if QT_CONFIG(webengine_extensions)
 QWebEngineExtensionManager *ProfileAdapter::extensionManager()
 {

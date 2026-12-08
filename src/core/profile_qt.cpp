@@ -1,5 +1,6 @@
 // Copyright (C) 2018 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "profile_qt.h"
 
@@ -106,7 +107,7 @@ bool ProfileQt::IsNewProfile() const
     return GetPrefs()->GetInitializationStatus() == PrefService::INITIALIZATION_STATUS_CREATED_NEW_PREF_STORE;
 }
 
-base::FilePath ProfileQt::GetPath()
+base::FilePath ProfileQt::GetPath() const
 {
     return toFilePath(m_profileAdapter->dataPath());
 }
@@ -327,6 +328,17 @@ content::PlatformNotificationService *ProfileQt::GetPlatformNotificationService(
     if (!m_platformNotificationService)
         m_platformNotificationService = std::make_unique<PlatformNotificationServiceQt>(this);
     return m_platformNotificationService.get();
+}
+
+void ProfileQt::requestCryptoModulePassword(const std::string &module_name,
+                                            bool retry,
+                                            const std::string &hostname,
+                                            base::OnceCallback<void(const std::string &)> callback)
+{
+    if (m_profileAdapter->cryptoModulePasswordFunction())
+        std::move(callback).Run(m_profileAdapter->cryptoModulePasswordFunction()(module_name, hostname, retry));
+    else
+        std::move(callback).Run(std::string());
 }
 
 #if QT_CONFIG(webengine_extensions)

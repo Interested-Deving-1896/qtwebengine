@@ -4,6 +4,7 @@
 #include "qpdfdocument.h"
 #include "qpdfdocument_p.h"
 #include "qtpdfglobal_p.h"
+#include "qpdflink.h"
 
 #include "third_party/pdfium/public/fpdf_doc.h"
 #include "third_party/pdfium/public/fpdf_text.h"
@@ -823,6 +824,100 @@ QSizeF QPdfDocument::pagePointSize(int page) const
 }
 
 /*!
+    Returns the named destination (anchor) called \a name in the document, or
+    an invalid QPdfLink if there is no such destination.
+
+    This can be used to implement context-sensitive help, for example: the
+    application knows an anchor name, and passes the result to
+    QPdfPageNavigator::jump().
+
+    If the destination does not specify a horizontal position, the
+    \l {QPdfLink::location}{location}'s x coordinate is 0; if it does not
+    specify a vertical position, the y coordinate is 0 (the top of the page).
+    If the destination does not specify a zoom level, \l {QPdfLink::zoom}{zoom}
+    is 0, which means that the current zoom level should be kept.
+
+    Names containing non-ASCII characters are looked up as UTF-8 with a byte
+    order mark first (which is how PDF text strings are decoded for name trees),
+    and then as plain UTF-8 (for old-style \c /Dests dictionaries, whose keys
+    are compared byte for byte).
+
+    \since 6.13
+*/
+QPdfLink QPdfDocument::namedDestination(const QString &name) const
+{
+    if (!d->doc || name.isEmpty())
+        return QPdfLink();
+
+    const QByteArray nameUtf8 = name.toUtf8();
+    QByteArrayList candidates;
+    if (nameUtf8.size() != name.size()) { // non-ASCII
+        // PDF_DecodeText() treats names as PDFDocEncoding unless there is a BOM
+        candidates << QByteArrayLiteral("\xEF\xBB\xBF") + nameUtf8;
+    }
+    candidates << nameUtf8;
+
+    const QPdfMutexLocker lock;
+
+    FPDF_DEST dest = nullptr;
+    for (const QByteArray &candidate : std::as_const(candidates)) {
+        dest = FPDF_GetNamedDestByName(d->doc, candidate.constData());
+        if (dest)
+            break;
+    }
+    if (!dest)
+        return QPdfLink();
+
+    // FPDFDest_GetDestPageIndex() returns -1 on failure
+    const int page = FPDFDest_GetDestPageIndex(d->doc, dest);
+    if (page < 0)
+        return QPdfLink();
+
+    FPDF_BOOL hasX = false, hasY = false, hasZoom = false;
+    FS_FLOAT x = 0, y = 0, zoom = 0;
+    const bool ok = FPDFDest_GetLocationInPage(dest, &hasX, &hasY, &hasZoom, &x, &y, &zoom);
+    if (!ok) {
+        // not [page /XYZ left top zoom]: the other view types carry a position too
+        unsigned long numParams = 0;
+        FS_FLOAT params[4] = {};
+        switch (FPDFDest_GetView(dest, &numParams, params)) {
+        case PDFDEST_VIEW_FITH:  // [page /FitH top]
+        case PDFDEST_VIEW_FITBH: // [page /FitBH top]
+            if (numParams >= 1) {
+                hasY = true;
+                y = params[0];
+            }
+            break;
+        case PDFDEST_VIEW_FITV:  // [page /FitV left]
+        case PDFDEST_VIEW_FITBV: // [page /FitBV left]
+            if (numParams >= 1) {
+                hasX = true;
+                x = params[0];
+            }
+            break;
+        case PDFDEST_VIEW_FITR:  // [page /FitR left bottom right top]
+            if (numParams >= 4) {
+                hasX = hasY = true;
+                x = params[0];
+                y = params[3];
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    // pdfium gives us PDF user space (origin at the bottom left); flip to top-left
+    // like QPdfBookmarkModel does. The mutex is recursive, so this is safe.
+    QPointF location;
+    if (hasX || hasY) {
+        const qreal pageHeight = pagePointSize(page).height();
+        location = QPointF(hasX ? qreal(x) : 0, hasY ? pageHeight - qreal(y) : 0);
+    }
+    return QPdfLink(page, location, (hasZoom ? qreal(zoom) : qreal(0)), name);
+}
+
+/*!
     \enum QPdfDocument::PageModelRole
 
     Roles in pageModel().
@@ -891,16 +986,27 @@ int QPdfDocument::pageIndexForLabel(const QString &label)
 }
 
 /*!
-    Renders the \a page into a QImage of size \a imageSize according to the
-    provided \a renderOptions.
+    Renders the \a page into a QImage of size \a imageSize with the given \a format
+    according to the provided \a renderOptions.
+
+    The \a format is \l {QImage::Format_ARGB32}{ARGB} by default.
+    Before rendering, the image is filled with the given \a fillColor, which is
+    \l {Qt::transparent}{transparent} by default. Thus the default result is
+    suitable for compositing onto any background; but you can specify a
+    different background color to get an image suitable for direct rendering.
+    Some PDF pages may include their own background: if the rendering is fully
+    opaque, it will cover up the background color.
 
     Returns the rendered page or an empty image in case of an error.
 
-    Note: If the \a imageSize does not match the aspect ratio of the page in the
+    \note If the \a imageSize does not match the aspect ratio of the page in the
     PDF document, the page is rendered scaled, so that it covers the
     complete \a imageSize.
+
+    \note The \a format and \a fillColor arguments were added in 6.140.
 */
-QImage QPdfDocument::render(int page, QSize imageSize, QPdfDocumentRenderOptions renderOptions)
+QImage QPdfDocument::render(int page, QSize imageSize, QPdfDocumentRenderOptions renderOptions,
+                            QImage::Format format, QColor fillColor)
 {
     if (!d->doc || !d->checkPageComplete(page))
         return QImage();
@@ -914,8 +1020,8 @@ QImage QPdfDocument::render(int page, QSize imageSize, QPdfDocumentRenderOptions
     if (!pdfPage)
         return QImage();
 
-    QImage result(imageSize, QImage::Format_ARGB32);
-    result.fill(Qt::transparent);
+    QImage result(imageSize, format);
+    result.fill(fillColor);
     FPDF_BITMAP bitmap = FPDFBitmap_CreateEx(result.width(), result.height(), FPDFBitmap_BGRA, result.bits(), result.bytesPerLine());
 
     const QPdfDocumentRenderOptions::RenderFlags renderFlags = renderOptions.renderFlags();

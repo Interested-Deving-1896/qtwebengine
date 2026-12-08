@@ -11,13 +11,13 @@
 #include <QtCore/qobject.h>
 #include <QtCore/qscopedpointer.h>
 #include <QtCore/qstring.h>
+#include <QtNetwork/qsslcertificate.h>
 
 #include <functional>
 #include <memory>
 
 QT_BEGIN_NAMESPACE
 
-class QSslCertificate;
 class QUrl;
 class QWebEngineClientCertificateStore;
 class QWebEngineClientHints;
@@ -132,6 +132,8 @@ public:
     QList<QWebEnginePermission> listPermissionsForPermissionType(QWebEnginePermission::PermissionType permissionType) const;
 
     QWebEngineExtensionManager *extensionManager() const;
+
+    void setCryptoModulePasswordFunction(std::function<std::string(std::string, std::string, bool)> passwordFunction);
 
     static QWebEngineProfile *defaultProfile();
 

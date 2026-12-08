@@ -10,7 +10,7 @@ endif()
 
 set(INSTALL_EXAMPLEDIR "${INSTALL_EXAMPLESDIR}/pdf/singlepage")
 
-find_package(Qt6 REQUIRED COMPONENTS Gui Qml OPTIONAL_COMPONENTS Svg)
+find_package(Qt6 REQUIRED COMPONENTS Gui Qml PdfQuick OPTIONAL_COMPONENTS Svg)
 if(NOT TARGET Qt::Svg)
     message(WARNING "QtSvg is required as runtime dependency for qtpdfquick examples.")
 endif()
@@ -22,7 +22,7 @@ qt_add_executable(singlepage
 )
 
 qt_add_qml_module(singlepage
-    URI SinglePage
+    URI SinglePageModule
     QML_FILES
         Viewer.qml
     RESOURCES
@@ -53,6 +53,7 @@ set_target_properties(singlepage PROPERTIES
 target_link_libraries(singlepage PUBLIC
     Qt::Gui
     Qt::Qml
+    Qt::PdfQuick
 )
 
 install(TARGETS singlepage

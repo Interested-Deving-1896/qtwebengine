@@ -1,12 +1,12 @@
 // Copyright (C) 2018 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "profile_io_data_qt.h"
 
 #include "content/browser/storage_partition_impl.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/browsing_data_remover.h"
-#include "content/public/browser/resource_context.h"
 #include "content/public/browser/shared_cors_origin_access_list.h"
 #include "services/cert_verifier/public/mojom/cert_verifier_service_factory.mojom.h"
 #include "services/network/public/cpp/cors/origin_access_list.h"
@@ -60,7 +60,7 @@ void ProfileIODataQt::shutdownOnUIThread()
         removeBrowsingDataRemoverObserver();
     }
 
-    bool posted = content::BrowserThread::DeleteSoon(content::BrowserThread::IO, FROM_HERE, this);
+    bool posted = content::GetIOThreadTaskRunner()->DeleteSoon(FROM_HERE, this);
     if (!posted) {
         qWarning("Could not delete ProfileIODataQt on io thread !");
         delete this;
@@ -185,12 +185,13 @@ ClientCertificateStoreData *ProfileIODataQt::clientCertificateStoreData()
 std::unique_ptr<net::ClientCertStore> ProfileIODataQt::CreateClientCertStore()
 {
 #if QT_CONFIG(ssl)
-    return std::unique_ptr<net::ClientCertStore>(new ClientCertStoreQt(m_clientCertificateStoreData));
+    return std::unique_ptr<net::ClientCertStore>(new ClientCertStoreQt(m_clientCertificateStoreData, m_profile));
 #else
-    return std::unique_ptr<net::ClientCertStore>(new ClientCertStoreQt(nullptr));
+    return std::unique_ptr<net::ClientCertStore>(new ClientCertStoreQt(nullptr, m_profile));
 #endif
 }
 
+// Adapted from ProfileNetworkContextService::ConfigureNetworkContextParamsInternal()
 void ProfileIODataQt::ConfigureNetworkContextParams(bool in_memory,
                                                     const base::FilePath &relative_partition_path,
                                                     network::mojom::NetworkContextParams *network_context_params,
@@ -231,12 +232,9 @@ void ProfileIODataQt::ConfigureNetworkContextParams(bool in_memory,
 
     network_context_params->enforce_chrome_ct_policy = false;
 
-    // Should be initialized with existing per-profile CORS access lists.
-    network_context_params->cors_origin_access_list =
-        m_profile->GetSharedCorsOriginAccessList()->GetOriginAccessList().CreateCorsOriginAccessPatternsList();
-
     m_proxyConfigMonitor->AddToNetworkContextParams(network_context_params);
 
+#if QT_CONFIG(ssl)
     const auto additionalCertificates = m_profileAdapter->additionalTrustedCertificates();
     if (!additionalCertificates.isEmpty()) {
         auto additionalVerifiedCertificates = cert_verifier::mojom::AdditionalCertificates::New();
@@ -250,6 +248,7 @@ void ProfileIODataQt::ConfigureNetworkContextParams(bool in_memory,
         cert_verifier_creation_params->initial_additional_certificates =
                 std::move(additionalVerifiedCertificates);
     }
+#endif
 }
 
 // static

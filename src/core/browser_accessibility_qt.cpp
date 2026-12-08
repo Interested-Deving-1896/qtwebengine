@@ -1,5 +1,6 @@
 // Copyright (C) 2022 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 // Copyright (c) 2012 The Chromium Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -37,8 +38,10 @@ public:
 #endif
 
     bool isReady() const;
+    bool CanFireEvents() const override;
 
     QtWebEngineCore::BrowserAccessibilityInterface *interface = nullptr;
+    bool m_isBeingDestroyed = false;
 };
 
 class BrowserAccessibilityInterface
@@ -153,15 +156,25 @@ BrowserAccessibilityQt::BrowserAccessibilityQt(ui::BrowserAccessibilityManager *
 
 BrowserAccessibilityQt::~BrowserAccessibilityQt()
 {
+    m_isBeingDestroyed = true;
     if (interface)
         interface->destroy();
 }
 
 bool BrowserAccessibilityQt::isReady() const
 {
+    if (m_isBeingDestroyed)
+        return false;
     // FIXME: This is just a workaround, remove this when the commented out assert in
     //        BrowserAccessibilityManager::GetFromID(int32_t id) gets fixed.
     return manager()->GetFromID(node()->id()) != nullptr;
+}
+
+bool BrowserAccessibilityQt::CanFireEvents() const
+{
+    if (!node() || !interface || !isReady())
+        return false;
+    return BrowserAccessibility::CanFireEvents();
 }
 
 #if defined(Q_OS_MACOS)
@@ -270,6 +283,8 @@ BrowserAccessibilityInterface::BrowserAccessibilityInterface(BrowserAccessibilit
 
 BrowserAccessibilityInterface::~BrowserAccessibilityInterface()
 {
+    if (m_object)
+        m_object->deleteLater();
     q->interface = nullptr;
 }
 
@@ -702,6 +717,8 @@ QAccessible::Role BrowserAccessibilityInterface::role() const
         return QAccessible::CheckBox;
     case ax::mojom::Role::kMenuItemRadio:
         return QAccessible::RadioButton;
+    case ax::mojom::Role::kMenuItemSeparator:
+        return QAccessible::Separator;
     case ax::mojom::Role::kMenuListOption:
         return QAccessible::MenuItem;
     case ax::mojom::Role::kMenuListPopup:
@@ -930,15 +947,68 @@ QAccessible::State BrowserAccessibilityInterface::state() const
 QStringList BrowserAccessibilityInterface::actionNames() const
 {
     QStringList actions;
-    if (q->HasState(ax::mojom::State::kFocusable))
+
+    // Separate check outside the actions list, since this function also checks the ARIA tree
+    if (q->node()->IsFocusable())
         actions << QAccessibleActionInterface::setFocusAction();
+
+    // Actions that map directly to QAccessible actions
+    auto supportedActions = q->GetSupportedActions();
+    for (auto &action : supportedActions) {
+        switch (action) {
+        case ax::mojom::Action::kShowContextMenu:
+            actions << QAccessibleActionInterface::showMenuAction();
+            break;
+        case ax::mojom::Action::kIncrement:
+            actions << QAccessibleActionInterface::increaseAction();
+            break;
+        case ax::mojom::Action::kDecrement:
+            actions << QAccessibleActionInterface::decreaseAction();
+            break;
+        default:
+            break;
+        }
+    }
+
+    // Role-based action matching. These are all activated by ax:mojom::Action::kDoDefault
+    switch (role()) {
+    case QAccessible::Button: // fall through
+    case QAccessible::Link:
+        actions << QAccessibleActionInterface::pressAction();
+        break;
+    case QAccessible::CheckBox: // fall through
+    case QAccessible::RadioButton:
+        actions << QAccessibleActionInterface::toggleAction();
+        break;
+    default:
+        break;
+    }
+
     return actions;
 }
 
 void BrowserAccessibilityInterface::doAction(const QString &actionName)
 {
-    if (actionName == QAccessibleActionInterface::setFocusAction())
+    if (actionName == QAccessibleActionInterface::setFocusAction()) {
         q->manager()->SetFocus(*q);
+    } else if (actionName == QAccessibleActionInterface::pressAction()
+            || actionName == QAccessibleActionInterface::toggleAction()) {
+        q->manager()->DoDefaultAction(*q);
+    } else {
+        ui::AXActionData actionData;
+        if (actionName == QAccessibleActionInterface::showMenuAction()) {
+            actionData.action = ax::mojom::Action::kShowContextMenu;
+        } else if (actionName == QAccessibleActionInterface::increaseAction()) {
+            actionData.action = ax::mojom::Action::kIncrement;
+        } else if (actionName == QAccessibleActionInterface::decreaseAction()) {
+            actionData.action = ax::mojom::Action::kDecrement;
+        }
+
+        if (actionData.action != ax::mojom::Action::kNone) {
+            actionData.target_node_id = q->node()->id();
+            q->AccessibilityPerformAction(actionData);
+        }
+    }
 }
 
 QStringList
@@ -1055,8 +1125,15 @@ QVariant BrowserAccessibilityInterface::currentValue() const
 
 void BrowserAccessibilityInterface::setCurrentValue(const QVariant &value)
 {
-    // not yet implemented anywhere in blink
-    QT_NOT_YET_IMPLEMENTED
+    bool isValid = false;
+    float val = value.toFloat(&isValid);
+    if (isValid) {
+        ui::AXActionData actionData;
+        actionData.action = ax::mojom::Action::kSetValue;
+        actionData.target_node_id = q->node()->id();
+        actionData.value = base::NumberToString(val);
+        q->AccessibilityPerformAction(actionData);
+    }
 }
 
 QVariant BrowserAccessibilityInterface::maximumValue() const

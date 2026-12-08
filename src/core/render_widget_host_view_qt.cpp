@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "render_widget_host_view_qt.h"
 
@@ -12,6 +13,7 @@
 #include "web_contents_adapter_client.h"
 #include "web_event_factory.h"
 
+#include "base/notimplemented.h"
 #include "components/input/cursor_manager.h"
 #include "components/input/events_helper.h"
 #include "components/input/render_widget_host_input_event_router.h"
@@ -71,6 +73,15 @@ enum ImStateFlags {
     TextSelectionFlags = TextSelectionUpdated | TextSelectionBoundsUpdated,
     AllFlags = TextInputStateUpdated | TextSelectionUpdated | TextSelectionBoundsUpdated
 };
+
+static inline bool isEditableField(content::TextInputManager *text_input_manager)
+{
+    if (!text_input_manager)
+        return false;
+
+    const auto *state = text_input_manager->GetTextInputState();
+    return state ? state->type != ui::TEXT_INPUT_TYPE_NONE : false;
+}
 
 static inline ui::LatencyInfo CreateLatencyInfo(const blink::WebInputEvent& event) {
   ui::LatencyInfo latency_info;
@@ -147,7 +158,8 @@ public:
 RenderWidgetHostViewQt::RenderWidgetHostViewQt(content::RenderWidgetHost *widget)
     : content::RenderWidgetHostViewBase::RenderWidgetHostViewBase(widget)
     , m_taskRunner(base::SingleThreadTaskRunner::GetCurrentDefault())
-    , m_gestureProvider(QtGestureProviderConfig(), this)
+    , m_gestureProvider(
+              base::MakeRefCounted<ui::FilteredGestureProvider>(QtGestureProviderConfig(), this))
     , m_frameSinkId(host()->GetFrameSinkId())
     , m_delegateClient(new RenderWidgetHostViewQtDelegateClient(this))
 {
@@ -184,19 +196,29 @@ RenderWidgetHostViewQt::RenderWidgetHostViewQt(content::RenderWidgetHost *widget
     resetTouchSelectionController();
 
     host()->render_frame_metadata_provider()->AddObserver(this);
-    host()->render_frame_metadata_provider()->ReportAllFrameSubmissionsForTesting(true);
-
     host()->SetView(this);
 }
 
 RenderWidgetHostViewQt::~RenderWidgetHostViewQt()
 {
+    // Don't leave the system cursor frozen and hidden
+    // if the view goes away while locked.
+    if (m_isMouseLocked) {
+#if defined(Q_OS_MACOS)
+        m_pointerLockEventFilter.reset();
+        setCursorLocked(false);
+#endif
+        qApp->restoreOverrideCursor();
+        m_isMouseLocked = false;
+    }
+    m_gestureProvider->Shutdown();
+
     m_delegate.reset();
 
     QObject::disconnect(m_adapterClientDestroyedConnection);
 
-    if (text_input_manager_)
-        text_input_manager_->RemoveObserver(this);
+    if (GetTextInputManager())
+        GetTextInputManager()->RemoveObserver(this);
 
     if (host()->delegate())
         m_touchSelectionControllerClient->resetControls();
@@ -267,6 +289,7 @@ void RenderWidgetHostViewQt::InitAsChild(gfx::NativeView)
 void RenderWidgetHostViewQt::InitAsPopup(content::RenderWidgetHostView*, const gfx::Rect& rect, const gfx::Rect& anchorRect)
 {
     Q_UNUSED(anchorRect);
+    m_isPopupInitializing = true;
     m_delegate->initAsPopup(toQt(rect));
 }
 
@@ -281,6 +304,11 @@ void RenderWidgetHostViewQt::SetSize(const gfx::Size &sizeInDips)
 void RenderWidgetHostViewQt::SetBounds(const gfx::Rect &windowRectInDips)
 {
     DCHECK(isPopup());
+
+    // Ignore empty bounds updates until the initial layout synchronization finishes.
+    if (m_isPopupInitializing && windowRectInDips.IsEmpty())
+        return;
+
     m_delegate->move(toQt(windowRectInDips.origin()));
     m_delegate->resize(windowRectInDips.width(), windowRectInDips.height());
 }
@@ -353,9 +381,10 @@ bool RenderWidgetHostViewQt::IsSurfaceAvailableForCopy()
 
 void RenderWidgetHostViewQt::CopyFromSurface(const gfx::Rect &src_rect,
                                              const gfx::Size &output_size,
-                                             base::OnceCallback<void(const SkBitmap &)> callback)
+                                             base::TimeDelta timeout,
+                                             base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback)
 {
-    m_delegatedFrameHost->CopyFromCompositingSurface(src_rect, output_size, std::move(callback));
+    m_delegatedFrameHost->CopyFromCompositingSurface(src_rect, output_size, timeout, std::move(callback));
 }
 
 void RenderWidgetHostViewQt::ShowWithVisibility(content::PageVisibilityState page_visibility)
@@ -369,14 +398,19 @@ void RenderWidgetHostViewQt::ShowWithVisibility(content::PageVisibilityState pag
 
 void RenderWidgetHostViewQt::Hide()
 {
-    Q_ASSERT(m_delegate);
-    m_delegate->hide();
+    if (isPopup())
+        m_isPopupInitializing = false;
+    // A view in contents the extension system created, such as an offscreen document, has no
+    // delegate, and Chromium hides the view of every speculative main frame it creates.
+    if (m_delegate)
+        m_delegate->hide();
+    else
+        m_deferredShow = false;
 }
 
 bool RenderWidgetHostViewQt::IsShowing()
 {
-    Q_ASSERT(m_delegate);
-    return m_delegate->isVisible();
+    return m_delegate && m_delegate->isVisible();
 }
 
 // Retrieve the bounds of the View, in screen coordinates.
@@ -405,6 +439,9 @@ void RenderWidgetHostViewQt::UpdateBackgroundColor()
 // Return value indicates whether the mouse is locked successfully or not.
 blink::mojom::PointerLockResult RenderWidgetHostViewQt::LockPointer(bool request_unadjusted_movement)
 {
+    if (m_isMouseLocked)
+        return blink::mojom::PointerLockResult::kSuccess;
+
     if (request_unadjusted_movement)
         return blink::mojom::PointerLockResult::kUnsupportedOptions;
 
@@ -412,6 +449,12 @@ blink::mojom::PointerLockResult RenderWidgetHostViewQt::LockPointer(bool request
     m_delegate->lockMouse();
     m_isMouseLocked = true;
     qApp->setOverrideCursor(Qt::BlankCursor);
+#if defined(Q_OS_MACOS)
+    setCursorLocked(true);
+    m_pointerLockEventFilter = std::make_unique<PointerLockEventFilter>([this](const QPointF &movement) {
+        delegateClient()->handleLockedMouseMove(movement);
+    });
+#endif
     return blink::mojom::PointerLockResult::kSuccess;
 }
 
@@ -424,7 +467,14 @@ blink::mojom::PointerLockResult RenderWidgetHostViewQt::ChangePointerLock(bool r
 
 void RenderWidgetHostViewQt::UnlockPointer()
 {
+    if (!m_isMouseLocked)
+        return;
+
     m_delegate->unlockMouse();
+#if defined(Q_OS_MACOS)
+    m_pointerLockEventFilter.reset();
+    setCursorLocked(false);
+#endif
     qApp->restoreOverrideCursor();
     m_isMouseLocked = false;
     host()->LostPointerLock();
@@ -432,50 +482,41 @@ void RenderWidgetHostViewQt::UnlockPointer()
 
 bool RenderWidgetHostViewQt::updateCursorFromResource(const ui::Cursor &cursorInfo)
 {
-    int resourceId;
-    // GetCursorDataFor only knows hotspots for 1x and 2x cursor images, in physical pixels.
-    qreal hotspotDpr = GetScreenInfo().device_scale_factor <= 1.0f ? 1.0f : 2.0f;
     qreal hotX;
     qreal hotY;
+    QImage imageQt;
 
 #if defined(USE_AURA)
-    gfx::Point hotspot;
-    bool isAnimated;
-    if (!wm::GetCursorDataFor(ui::CursorSize::kNormal, cursorInfo.type(), hotspotDpr, &resourceId,
-                              &hotspot, &isAnimated))
+    const float dpr = GetScreenInfo().device_scale_factor;
+    auto cursorData = wm::GetCursorData(cursorInfo.type(), dpr, std::nullopt,
+                                        display::Display::ROTATE_0, ui::kDefaultCursorColor);
+
+    if (!cursorData || cursorData->bitmaps.empty())
         return false;
-    hotX = hotspot.x();
-    hotY = hotspot.y();
+
+    imageQt = toQImage(cursorData->bitmaps.front(), QImage::Format_ARGB32);
+    imageQt.setDevicePixelRatio(cursorData->scale_factor);
+    hotX = cursorData->hotspot.x();
+    hotY = cursorData->hotspot.y();
+
+#if !defined(Q_OS_LINUX)
+    // Qt expects device-independent hotspot coordinates here.
+    hotX /= cursorData->scale_factor;
+    hotY /= cursorData->scale_factor;
+#endif
+
 #elif defined(Q_OS_MACOS)
     // FIXME: find a way to reimplement
     // get QImage from native cursor
     ImageInfo imageInfo = QImageFromNSCursor(cursorInfo);
-    hotX = imageInfo.hotSpotData.x();
-    hotY = imageInfo.hotSpotData.y();
+    imageQt = imageInfo.image;
+
+    qreal hotspotDpr = GetScreenInfo().device_scale_factor <= 1.0f ? 1.0f : 2.0f;
+    hotX = imageInfo.hotSpotData.x() / hotspotDpr;
+    hotY = imageInfo.hotSpotData.y() / hotspotDpr;
+
 #else
     Q_UNREACHABLE_RETURN(false);
-#endif
-
-    QImage imageQt;
-#if defined(Q_OS_MACOS)
-    imageQt = imageInfo.image;
-#else
-    const gfx::ImageSkia *imageSkia = ui::ResourceBundle::GetSharedInstance().GetImageSkiaNamed(resourceId);
-    if (!imageSkia)
-        return false;
-
-    imageQt = toQImage(imageSkia->GetRepresentation(GetScreenInfo().device_scale_factor));
-#endif
-
-    // Convert hotspot coordinates into device-independent pixels.
-    hotX /= hotspotDpr;
-    hotY /= hotspotDpr;
-
-#if defined(Q_OS_LINUX)
-    // QTBUG-68571: On Linux (xcb, wayland, eglfs), hotspot coordinates must be in physical pixels.
-    qreal imageDpr = imageQt.devicePixelRatio();
-    hotX *= imageDpr;
-    hotY *= imageDpr;
 #endif
 
     m_delegate->updateCursor(QCursor(QPixmap::fromImage(std::move(imageQt)), qRound(hotX), qRound(hotY)));
@@ -617,9 +658,8 @@ void RenderWidgetHostViewQt::ImeCancelComposition()
     qApp->inputMethod()->reset();
 }
 
-void RenderWidgetHostViewQt::ImeCompositionRangeChanged(const gfx::Range &,
-                                                        const std::optional<std::vector<gfx::Rect>> &,
-                                                        const std::optional<std::vector<gfx::Rect>> &)
+void RenderWidgetHostViewQt::ImeCompositionRangeChanged(const gfx::Range &range,
+                                                        const std::optional<std::vector<gfx::Rect>> &character_bounds)
 {
     // FIXME: not implemented?
     QT_NOT_YET_IMPLEMENTED
@@ -665,19 +705,18 @@ gfx::Rect RenderWidgetHostViewQt::GetBoundsInRootWindow()
 
 void RenderWidgetHostViewQt::OnUpdateTextInputStateCalled(content::TextInputManager *text_input_manager, RenderWidgetHostViewBase *updated_view, bool did_update_state)
 {
-    Q_UNUSED(text_input_manager);
     Q_UNUSED(updated_view);
     Q_UNUSED(did_update_state);
 
-    const ui::mojom::TextInputState *state = text_input_manager_->GetTextInputState();
+    const ui::mojom::TextInputState *state = text_input_manager->GetTextInputState();
     if (!state) {
         // Do not reset input method state here because an editable node might be still focused and
         // this would hide the virtual keyboard if a child of the focused node is removed.
         return;
     }
 
-    ui::TextInputType type = getTextInputType();
-    m_delegate->setInputMethodHints(toQtInputMethodHints(getTextInputType()) | Qt::ImhNoPredictiveText | Qt::ImhNoTextHandles | Qt::ImhNoEditMenu);
+    m_delegate->setInputMethodHints(inputMethodHints());
+
     QString surroundingText = toQt(state->value);
     // Remove IME composition text from the surrounding text
     if (state->composition.has_value())
@@ -692,7 +731,8 @@ void RenderWidgetHostViewQt::OnUpdateTextInputStateCalled(content::TextInputMana
         } else {
             delegateClient()->setCursorPosition(state->selection.start());
         }
-        m_delegate->inputMethodStateChanged(type != ui::TEXT_INPUT_TYPE_NONE, type == ui::TEXT_INPUT_TYPE_PASSWORD);
+        m_delegate->inputMethodStateChanged(state->type != ui::TEXT_INPUT_TYPE_NONE,
+                                            state->type == ui::TEXT_INPUT_TYPE_PASSWORD);
     }
 
     if (m_imState & ImStateFlags::TextInputStateUpdated) {
@@ -713,19 +753,18 @@ void RenderWidgetHostViewQt::OnUpdateTextInputStateCalled(content::TextInputMana
 
 void RenderWidgetHostViewQt::OnSelectionBoundsChanged(content::TextInputManager *text_input_manager, RenderWidgetHostViewBase *updated_view)
 {
-    Q_UNUSED(text_input_manager);
     Q_UNUSED(updated_view);
 
     m_imState |= ImStateFlags::TextSelectionBoundsUpdated;
     if (m_imState == ImStateFlags::AllFlags
-            || (m_imState == ImStateFlags::TextSelectionFlags && getTextInputType() == ui::TEXT_INPUT_TYPE_NONE)) {
+        || (m_imState == ImStateFlags::TextSelectionFlags
+            && !isEditableField(text_input_manager))) {
         delegateClient()->selectionChanged();
     }
 }
 
 void RenderWidgetHostViewQt::OnTextSelectionChanged(content::TextInputManager *text_input_manager, RenderWidgetHostViewBase *updated_view)
 {
-    Q_UNUSED(text_input_manager);
     Q_UNUSED(updated_view);
 
     // We obtain the TextSelection from focused RWH which is obtained from the
@@ -738,7 +777,8 @@ void RenderWidgetHostViewQt::OnTextSelectionChanged(content::TextInputManager *t
 
 #if BUILDFLAG(IS_OZONE)
     if (ui::Clipboard::IsSupportedClipboardBuffer(ui::ClipboardBuffer::kSelection)) {
-        const content::TextInputManager::TextSelection *selection = GetTextInputManager()->GetTextSelection(focused_view);
+        const content::TextInputManager::TextSelection *selection =
+                text_input_manager->GetTextSelection(focused_view);
         if (selection->selected_text().length() && selection->user_initiated()) {
             // Set the ClipboardBuffer::kSelection to the ui::Clipboard.
             ui::ScopedClipboardWriter clipboard_writer(ui::ClipboardBuffer::kSelection);
@@ -749,7 +789,8 @@ void RenderWidgetHostViewQt::OnTextSelectionChanged(content::TextInputManager *t
 
     m_imState |= ImStateFlags::TextSelectionUpdated;
     if (m_imState == ImStateFlags::AllFlags
-            || (m_imState == ImStateFlags::TextSelectionFlags && getTextInputType() == ui::TEXT_INPUT_TYPE_NONE)) {
+        || (m_imState == ImStateFlags::TextSelectionFlags
+            && !isEditableField(text_input_manager))) {
         delegateClient()->selectionChanged();
     }
 }
@@ -842,19 +883,98 @@ void RenderWidgetHostViewQt::ProcessAckedTouchEvent(const input::TouchEventWithL
 {
     const bool eventConsumed = (ack_result == blink::mojom::InputEventResultState::kConsumed);
     const bool isSetBlocking = input::InputEventResultStateIsSetBlocking(ack_result);
-    m_gestureProvider.OnTouchEventAck(touch.event.unique_touch_event_id, eventConsumed, isSetBlocking);
+    // Keep the gesture provider alive during event dispatch as it can trigger
+    // synchronous view destruction.
+    scoped_refptr<ui::FilteredGestureProvider> protector(m_gestureProvider);
+    protector->OnTouchEventAck(touch.event.unique_touch_event_id, eventConsumed, isSetBlocking);
 }
 
 void RenderWidgetHostViewQt::processMotionEvent(const ui::MotionEvent &motionEvent)
 {
-    auto result = m_gestureProvider.OnTouchEvent(motionEvent);
-    if (!result.succeeded)
+    auto weakThis = GetWeakPtr();
+    // Keep the gesture provider alive during event dispatch as it can trigger
+    // synchronous view destruction.
+    scoped_refptr<ui::FilteredGestureProvider> protector(m_gestureProvider);
+    auto result = protector->OnTouchEvent(motionEvent);
+    if (!result.succeeded || !weakThis)
         return;
     blink::WebTouchEvent touchEvent = ui::CreateWebTouchEventFromMotionEvent(motionEvent,
                                                                              result.moved_beyond_slop_region,
                                                                              false /*hovering, FIXME ?*/);
     if (host()->delegate() && host()->delegate()->GetInputEventRouter())
         host()->delegate()->GetInputEventRouter()->RouteTouchEvent(this, &touchEvent, CreateLatencyInfo(touchEvent));
+}
+
+Qt::InputMethodHints RenderWidgetHostViewQt::inputMethodHints() const
+{
+    const Qt::InputMethodHints kBaseHints =
+            Qt::ImhNoPredictiveText | Qt::ImhNoTextHandles | Qt::ImhNoEditMenu;
+
+    const auto *state = getTextInputState();
+    ui::TextInputType type = state ? state->type : ui::TEXT_INPUT_TYPE_NONE;
+    ui::TextInputMode mode = state ? state->mode : ui::TEXT_INPUT_MODE_NONE;
+
+    auto inputTypeToHints = [](ui::TextInputType type) -> Qt::InputMethodHints {
+        switch (type) {
+        case ui::TEXT_INPUT_TYPE_TEXT:
+            return Qt::ImhPreferLowercase;
+        case ui::TEXT_INPUT_TYPE_PASSWORD:
+            return Qt::ImhSensitiveData | Qt::ImhNoAutoUppercase | Qt::ImhHiddenText;
+        case ui::TEXT_INPUT_TYPE_SEARCH:
+            return Qt::ImhPreferLowercase | Qt::ImhNoAutoUppercase;
+        case ui::TEXT_INPUT_TYPE_EMAIL:
+            return Qt::ImhEmailCharactersOnly;
+        case ui::TEXT_INPUT_TYPE_NUMBER:
+            return Qt::ImhFormattedNumbersOnly;
+        case ui::TEXT_INPUT_TYPE_TELEPHONE:
+            return Qt::ImhDialableCharactersOnly;
+        case ui::TEXT_INPUT_TYPE_URL:
+            return Qt::ImhUrlCharactersOnly | Qt::ImhNoAutoUppercase;
+        case ui::TEXT_INPUT_TYPE_DATE_TIME:
+        case ui::TEXT_INPUT_TYPE_DATE_TIME_LOCAL:
+            return Qt::ImhDate | Qt::ImhTime;
+        case ui::TEXT_INPUT_TYPE_DATE:
+        case ui::TEXT_INPUT_TYPE_MONTH:
+        case ui::TEXT_INPUT_TYPE_WEEK:
+            return Qt::ImhDate;
+        case ui::TEXT_INPUT_TYPE_TIME:
+            return Qt::ImhTime;
+        case ui::TEXT_INPUT_TYPE_TEXT_AREA:
+        case ui::TEXT_INPUT_TYPE_CONTENT_EDITABLE:
+            return Qt::ImhMultiLine | Qt::ImhPreferLowercase;
+        case ui::TEXT_INPUT_TYPE_NONE:
+            // Hide virtual keyboard,
+            // handled by RenderWidgetHostViewQtDelegateClient::inputMethodQuery().
+            return Qt::ImhNone;
+        case ui::TEXT_INPUT_TYPE_DATE_TIME_FIELD:
+        case ui::TEXT_INPUT_TYPE_NULL:
+            return Qt::ImhNone;
+        }
+    };
+
+    switch (mode) {
+    case ui::TEXT_INPUT_MODE_DEFAULT:
+        // No explicit inputmode, fall back to <input> type.
+        return kBaseHints | inputTypeToHints(type);
+    case ui::TEXT_INPUT_MODE_NONE:
+        // Hide virtual keyboard,
+        // handled by RenderWidgetHostViewQtDelegateClient::inputMethodQuery().
+        return kBaseHints;
+    case ui::TEXT_INPUT_MODE_TEXT:
+        return kBaseHints | Qt::ImhPreferLowercase;
+    case ui::TEXT_INPUT_MODE_TEL:
+        return kBaseHints | Qt::ImhDialableCharactersOnly;
+    case ui::TEXT_INPUT_MODE_URL:
+        return kBaseHints | Qt::ImhUrlCharactersOnly | Qt::ImhNoAutoUppercase;
+    case ui::TEXT_INPUT_MODE_EMAIL:
+        return kBaseHints | Qt::ImhEmailCharactersOnly;
+    case ui::TEXT_INPUT_MODE_NUMERIC:
+        return kBaseHints | Qt::ImhDigitsOnly;
+    case ui::TEXT_INPUT_MODE_DECIMAL:
+        return kBaseHints | Qt::ImhFormattedNumbersOnly;
+    case ui::TEXT_INPUT_MODE_SEARCH:
+        return kBaseHints | Qt::ImhPreferLowercase | Qt::ImhNoAutoUppercase;
+    }
 }
 
 bool RenderWidgetHostViewQt::isPopup() const
@@ -888,7 +1008,7 @@ void RenderWidgetHostViewQt::handleWheelEvent(QWheelEvent *event)
         Q_ASSERT(m_pendingWheelEvents.isEmpty());
         blink::WebMouseWheelEvent webEvent = WebEventFactory::toWebWheelEvent(event);
         m_wheelAckPending = (webEvent.phase != blink::WebMouseWheelEvent::kPhaseEnded);
-        GetMouseWheelPhaseHandler()->AddPhaseIfNeededAndScheduleEndEvent(webEvent, true);
+        GetMouseWheelPhaseHandler()->AddPhaseIfNeededAndScheduleEndEvent(webEvent, true, false /* is_fling_capable */);
         if (host()->delegate() && host()->delegate()->GetInputEventRouter())
             host()->delegate()->GetInputEventRouter()->RouteMouseWheelEvent(this, &webEvent, ui::LatencyInfo());
         return;
@@ -911,7 +1031,7 @@ void RenderWidgetHostViewQt::WheelEventAck(const blink::WebMouseWheelEvent &even
     while (!m_pendingWheelEvents.isEmpty() && !m_wheelAckPending) {
         blink::WebMouseWheelEvent webEvent = m_pendingWheelEvents.takeFirst();
         m_wheelAckPending = (webEvent.phase != blink::WebMouseWheelEvent::kPhaseEnded);
-        m_mouseWheelPhaseHandler.AddPhaseIfNeededAndScheduleEndEvent(webEvent, true);
+        m_mouseWheelPhaseHandler.AddPhaseIfNeededAndScheduleEndEvent(webEvent, true, false /* is_fling_capable */);
         if (host()->delegate() && host()->delegate()->GetInputEventRouter())
             host()->delegate()->GetInputEventRouter()->RouteMouseWheelEvent(this, &webEvent, ui::LatencyInfo());
     }
@@ -948,14 +1068,6 @@ blink::mojom::FrameWidgetInputHandler *RenderWidgetHostViewQt::getFrameWidgetInp
         return nullptr;
 
     return focused_widget->GetFrameWidgetInputHandler();
-}
-
-ui::TextInputType RenderWidgetHostViewQt::getTextInputType() const
-{
-    if (text_input_manager_ && text_input_manager_->GetTextInputState())
-        return text_input_manager_->GetTextInputState()->type;
-
-    return ui::TEXT_INPUT_TYPE_NONE;
 }
 
 viz::SurfaceId RenderWidgetHostViewQt::GetCurrentSurfaceId() const
@@ -1056,6 +1168,9 @@ void RenderWidgetHostViewQt::synchronizeVisualProperties(const std::optional<viz
             cc::DeadlinePolicy::UseDefaultDeadline());
 
     host()->SynchronizeVisualProperties();
+
+    if (isPopup())
+        m_isPopupInitializing = false;
 }
 
 void RenderWidgetHostViewQt::resetTouchSelectionController()
@@ -1082,11 +1197,6 @@ ui::Compositor *RenderWidgetHostViewQt::GetCompositor()
 std::optional<content::DisplayFeature> RenderWidgetHostViewQt::GetDisplayFeature()
 {
     return std::nullopt;
-}
-
-void RenderWidgetHostViewQt::SetDisplayFeatureForTesting(const content::DisplayFeature *)
-{
-    NOTIMPLEMENTED();
 }
 
 } // namespace QtWebEngineCore

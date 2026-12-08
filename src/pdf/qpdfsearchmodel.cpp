@@ -3,6 +3,7 @@
 
 #include "qpdfdocument_p.h"
 #include "qpdflink.h"
+#include "qpdflink_p.h"
 #include "qpdfsearchmodel.h"
 #include "qpdfsearchmodel_p.h"
 #include "qtpdfglobal_p.h"
@@ -34,7 +35,8 @@ static const int ContextChars = 64;
     and to iterate through them using the "search forward" / "search backward"
     buttons and shortcuts that would be found in a typical document-viewing UI:
 
-    \image search-results.png
+    \image search-results.png {PDF viewer with search results panel showing
+           entries for "sand" and highlighted result on page}
 */
 
 /*!
@@ -56,7 +58,7 @@ static const int ContextChars = 64;
 QPdfSearchModel::QPdfSearchModel(QObject *parent)
     : QAbstractListModel(*(new QPdfSearchModelPrivate()), parent)
 {
-    QMetaEnum rolesMetaEnum = metaObject()->enumerator(metaObject()->indexOfEnumerator("Role"));
+    const QMetaEnum rolesMetaEnum = QMetaEnum::fromType<Role>();
     for (int r = Qt::UserRole; r < int(Role::NRoles); ++r) {
         QByteArray roleName = QByteArray(rolesMetaEnum.valueToKey(r));
         if (roleName.isEmpty())
@@ -119,9 +121,13 @@ QVariant QPdfSearchModel::data(const QModelIndex &index, int role) const
         break;
     }
     if (role == Qt::DisplayRole) {
-        const QString ret = d->searchResults[pi.page][pi.index].contextBefore() +
-                QLatin1String("<b>") + d->searchString + QLatin1String("</b>") +
-                d->searchResults[pi.page][pi.index].contextAfter();
+        const QPdfLink &result = d->searchResults[pi.page][pi.index];
+        // what was found, which is not always the search string: the case can
+        // differ, and pdfium can match across characters that it skips over
+        const QString found = d->matchedText(pi);
+        const QString ret = result.contextBefore() + QLatin1String("<b>")
+                + (found.isEmpty() ? d->searchString : found) + QLatin1String("</b>")
+                + result.contextAfter();
         return ret;
     }
     return QVariant();
@@ -135,6 +141,34 @@ QVariant QPdfSearchModel::data(const QModelIndex &index, int role) const
 int QPdfSearchModel::count() const
 {
     return rowCount(QModelIndex());
+}
+
+/*!
+    \since 6.140
+    \enum QPdfSearchModel::Status
+
+    This enum describes the current status of the search model.
+
+    \value Null The initial status before the first search has begun.
+    \value Searching The status while the search is being conducted.
+    \value Finished The status when all possible search results have been found on all pages.
+
+    \sa QPdfSearchModel::status()
+*/
+
+/*!
+    \since 6.140
+    \property QPdfSearchModel::status
+    \brief the search status
+
+    This property tells whether a search is in progress.
+
+    \sa count()
+*/
+QPdfSearchModel::Status QPdfSearchModel::status() const
+{
+    Q_D(const QPdfSearchModel);
+    return d->status;
 }
 
 void QPdfSearchModel::updatePage(int page)
@@ -160,10 +194,8 @@ void QPdfSearchModel::setSearchString(const QString &searchString)
         return;
 
     d->searchString = searchString;
-    beginResetModel();
     d->clearResults();
     emit searchStringChanged();
-    endResetModel();
 }
 
 /*!
@@ -219,13 +251,16 @@ void QPdfSearchModel::setDocument(QPdfDocument *document)
 void QPdfSearchModel::timerEvent(QTimerEvent *event)
 {
     Q_D(QPdfSearchModel);
-    if (event->timerId() != d->updateTimerId)
+    if (event->id() != d->updateTimerId)
         return;
     if (!d->document || d->nextPageToUpdate >= d->document->pageCount()) {
         if (d->document)
             qCDebug(qLcS) << "done updating search results on" << d->searchResults.size() << "pages";
         killTimer(d->updateTimerId);
-        d->updateTimerId = -1;
+        d->updateTimerId = Qt::TimerId::Invalid;
+        d->setStatus(QPdfSearchModel::Status::Finished);
+    } else if (!d->searchString.isEmpty()) {
+        d->setStatus(QPdfSearchModel::Status::Searching);
     }
     d->doSearch(d->nextPageToUpdate++);
 }
@@ -237,6 +272,9 @@ QPdfSearchModelPrivate::QPdfSearchModelPrivate() : QAbstractItemModelPrivate()
 void QPdfSearchModelPrivate::clearResults()
 {
     Q_Q(QPdfSearchModel);
+    // This throws away every row, so the model has to be reset: clearResults()
+    // is called when the document changes too, not only from setSearchString().
+    q->beginResetModel();
     rowCountSoFar = 0;
     searchResults.clear();
     pagesSearched.clear();
@@ -245,7 +283,15 @@ void QPdfSearchModelPrivate::clearResults()
         pagesSearched.resize(document->pageCount());
     }
     nextPageToUpdate = 0;
-    updateTimerId = q->startTimer(UpdateTimerInterval);
+
+    if (updateTimerId == Qt::TimerId::Invalid)
+        updateTimerId = Qt::TimerId(q->startTimer(UpdateTimerInterval));
+    // Go to Searching right away rather than in the first timer event: until the
+    // sweep begins, the status would otherwise still claim that the _previous_
+    // search is Finished, while the results of that search are already gone.
+    if (document && !searchString.isEmpty())
+        setStatus(QPdfSearchModel::Status::Searching);
+    q->endResetModel();
 }
 
 bool QPdfSearchModelPrivate::doSearch(int page)
@@ -272,14 +318,14 @@ bool QPdfSearchModelPrivate::doSearch(int page)
     }
     FPDF_SCHHANDLE sh = FPDFText_FindStart(textPage, searchString.utf16(), 0, 0);
     QList<QPdfLink> newSearchResults;
-    constexpr double CharacterHitTolerance = 6.0;
     while (FPDFText_FindNext(sh)) {
-        int idx = FPDFText_GetSchResultIndex(sh);
-        int count = FPDFText_GetSchCount(sh);
-        int rectCount = FPDFText_CountRects(textPage, idx, count);
+        // Where the match begins and ends, in the same character indices that
+        // FPDFText_CountRects() and FPDFText_GetText() below are given.
+        const int startIndex = FPDFText_GetSchResultIndex(sh);
+        const int matchLength = FPDFText_GetSchCount(sh);
+        const int endIndex = startIndex + matchLength - 1;
+        const int rectCount = FPDFText_CountRects(textPage, startIndex, matchLength);
         QList<QRectF> rects;
-        int startIndex = -1;
-        int endIndex = -1;
         for (int r = 0; r < rectCount; ++r) {
             // get bounding box of search result in page coordinates
             double left, top, right, bottom;
@@ -287,42 +333,36 @@ bool QPdfSearchModelPrivate::doSearch(int page)
             // deal with any internal PDF transforms and
             // convert to the 1x (pixels = points) 4th-quadrant coordinate system
             rects << document->d->mapPageToView(pdfPage, left, top, right, bottom);
-            if (r == 0) {
-                startIndex = FPDFText_GetCharIndexAtPos(textPage, left, top,
-                        CharacterHitTolerance, CharacterHitTolerance);
-            }
-            if (r == rectCount - 1) {
-                endIndex = FPDFText_GetCharIndexAtPos(textPage, right, top,
-                        CharacterHitTolerance, CharacterHitTolerance);
-            }
             qCDebug(qLcS) << rects.last() << "char idx" << startIndex << "->" << endIndex
                           << "from page rect" << left << top << right << bottom;
         }
-        QString contextBefore, contextAfter;
-        if (startIndex >= 0 || endIndex >= 0) {
-            startIndex = qMax(0, startIndex - ContextChars);
-            endIndex += ContextChars;
-            int count = endIndex - startIndex + 1;
+        QString matchedText, contextBefore, contextAfter;
+        if (startIndex >= 0) {
+            int contextStart = qMax(0, startIndex - ContextChars);
+            int contextEnd = endIndex + ContextChars;
+            int count = contextEnd - contextStart + 1;
             if (count > 0) {
                 QList<ushort> buf(count + 1);
-                int len = FPDFText_GetText(textPage, startIndex, count, buf.data());
+                int len = FPDFText_GetText(textPage, contextStart, count, buf.data());
                 Q_ASSERT(len - 1 <= count); // len is number of characters written, including the terminator
                 QString context = QString::fromUtf16(
                         reinterpret_cast<const char16_t *>(buf.constData()), len - 1);
-                context = context.replace(QLatin1Char('\n'), QStringLiteral("\u23CE"));
-                context = context.remove(QLatin1Char('\r'));
-                // try to find the search string near the middle of the context if possible
-                int si = context.indexOf(searchString, ContextChars - 5, Qt::CaseInsensitive);
-                if (si < 0)
-                    si = context.indexOf(searchString, Qt::CaseInsensitive);
-                if (si < 0)
-                    qWarning() << "search string" << searchString << "not found in context" << context;
-                contextBefore = context.mid(0, si);
-                contextAfter = context.mid(si + searchString.size());
+
+                const auto replaceNewlines = [&](QString &s) {
+                    s.replace(QLatin1Char('\n'), QStringLiteral("\u23CE"));
+                    s.remove(QLatin1Char('\r'));
+                };
+
+                matchedText = context.mid(startIndex - contextStart, matchLength);
+                contextBefore = context.mid(0, startIndex - contextStart);
+                contextAfter = context.mid(startIndex - contextStart + matchLength);
+                replaceNewlines(matchedText);
+                replaceNewlines(contextBefore);
+                replaceNewlines(contextAfter);
             }
         }
         if (!rects.isEmpty())
-            newSearchResults << QPdfLink(page, rects, contextBefore, contextAfter);
+            newSearchResults << QPdfLink(page, rects, matchedText, contextBefore, contextAfter);
     }
     FPDFText_FindClose(sh);
     FPDFText_ClosePage(textPage);
@@ -340,6 +380,11 @@ bool QPdfSearchModelPrivate::doSearch(int page)
         q->endInsertRows();
     }
     return true;
+}
+
+QString QPdfSearchModelPrivate::matchedText(const PageAndIndex &pi) const
+{
+    return searchResults[pi.page][pi.index].d->text;
 }
 
 QPdfSearchModelPrivate::PageAndIndex QPdfSearchModelPrivate::pageAndIndexForResult(int resultIndex)
@@ -366,6 +411,16 @@ int QPdfSearchModelPrivate::rowsBeforePage(int page)
     for (int i = 0; i < page; ++i)
         ret += searchResults[i].size();
     return ret;
+}
+
+void QPdfSearchModelPrivate::setStatus(QPdfSearchModel::Status s)
+{
+    Q_Q(QPdfSearchModel);
+    if (status == s)
+        return;
+
+    status = s;
+    emit q->statusChanged(status);
 }
 
 QT_END_NAMESPACE

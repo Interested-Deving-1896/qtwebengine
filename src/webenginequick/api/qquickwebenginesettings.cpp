@@ -1,5 +1,6 @@
 // Copyright (C) 2022 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "qquickwebengineprofile.h"
 #include "qquickwebenginesettings_p.h"
@@ -17,9 +18,9 @@ QQuickWebEngineSettings::QQuickWebEngineSettings(QQuickWebEngineSettings *parent
     //! \nativetype QQuickWebEngineSettings
     \inqmlmodule QtWebEngine
     \since QtWebEngine 1.1
-    \brief Allows configuration of browser properties and attributes.
+    \brief Allows configuration of web engine properties and attributes.
 
-    The WebEngineSettings type can be used to configure browser properties and generic
+    The WebEngineSettings type can be used to configure web properties and generic
     attributes, such as JavaScript support, focus behavior, and access to remote content. This type
     is uncreatable, but the default settings for all web engine views can be accessed by using
     the \l [QML] {WebEngine::settings}{WebEngine.settings} property.
@@ -120,6 +121,11 @@ bool QQuickWebEngineSettings::localStorageEnabled() const
 
     Allows locally loaded documents to access remote URLs.
 
+    Mutually exclusive with localContentCanAccessFileUrls, i.e. enabling this will
+    disable localContentCanAccessFileUrls.
+
+    Note dnsPrefetchEnabled below operates independently of this setting.
+
     Disabled by default.
 */
 bool QQuickWebEngineSettings::localContentCanAccessRemoteUrls() const
@@ -149,6 +155,8 @@ bool QQuickWebEngineSettings::spatialNavigationEnabled() const
     \qmlproperty bool WebEngineSettings::localContentCanAccessFileUrls
 
     Allows locally loaded documents to access other local URLs.
+
+    Mutually exclusive with localContentCanAccessRemoteUrls.
 
     Enabled by default.
 */
@@ -318,7 +326,7 @@ bool QQuickWebEngineSettings::allowRunningInsecureContent() const
   \qmlproperty bool WebEngineSettings::allowGeolocationOnInsecureOrigins
   \since QtWebEngine 1.5
 
-  Since Qt 5.7, only secure origins such as HTTPS have been able to request
+  Only secure origins such as HTTPS are able to request
   Geolocation features. This provides an override to allow non secure
   origins to access Geolocation again.
 
@@ -355,7 +363,7 @@ bool QQuickWebEngineSettings::showScrollBars() const
   Inhibits playback of media content until the user interacts with
   the page.
 
-  By default, Qt WebEngine uses Chromium settings, as described in
+  By default, \QWE uses Chromium settings, as described in
   \l {Autoplay Policy Changes}. To overwrite the default behavior,
   this property must be set to \c false.
 
@@ -410,6 +418,10 @@ bool QQuickWebEngineSettings::javascriptCanPaste() const
 
     Enables speculative prefetching of DNS records for HTML links before
     they are activated.
+
+    Should not be enabled if local content is not meant
+    to access remote content. As it the DNS prefetches will happen
+    independently of whether the fetch is allowed.
 
     Disabled by default.
 */

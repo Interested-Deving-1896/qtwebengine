@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "type_conversion.h"
 
@@ -23,13 +24,13 @@ QImage toQImage(const SkBitmap &bitmap)
     QImage image;
     switch (bitmap.colorType()) {
     case kUnknown_SkColorType:
-    case kRGBA_F16Norm_SkColorType:
     case kR8G8_unorm_SkColorType:
     case kA16_float_SkColorType:
     case kA16_unorm_SkColorType:
     case kR16G16_float_SkColorType:
     case kR16G16_unorm_SkColorType:
     case kR8_unorm_SkColorType:
+    case kR16_unorm_SkColorType:
     case kRGBA_10x6_SkColorType:
         qWarning("Unknown or unsupported skia image format");
         break;
@@ -137,6 +138,7 @@ QImage toQImage(const SkBitmap &bitmap)
         }
         break;
     case kRGBA_F16_SkColorType:
+    case kRGBA_F16Norm_SkColorType:
     case kRGB_F16F16F16x_SkColorType:
         switch (bitmap.alphaType()) {
         case kUnknown_SkAlphaType:
@@ -219,17 +221,15 @@ SkBitmap toSkBitmap(const QImage &image)
 
 QIcon toQIcon(const gfx::Image &image)
 {
-    // Based on ExtractSkBitmapsToStore in chromium/components/favicon/core/favicon_service_impl.cc
+    // Based on ExtractSkBitmapsToStore in components/favicon/core/core_favicon_service.cc
     gfx::ImageSkia image_skia = image.AsImageSkia();
     image_skia.EnsureRepsForSupportedScales();
-    const std::vector<gfx::ImageSkiaRep> &image_reps = image_skia.image_reps();
     std::vector<SkBitmap> bitmaps;
     const std::vector<float> favicon_scales = favicon_base::GetFaviconScales();
-    for (size_t i = 0; i < image_reps.size(); ++i) {
-        // Don't save if the scale isn't one of supported favicon scales.
-        if (!base::Contains(favicon_scales, image_reps[i].scale()))
-            continue;
-        bitmaps.push_back(image_reps[i].GetBitmap());
+    for (const gfx::ImageSkiaRep& rep : image_skia.image_reps()) {
+        // Only save images with a supported scale.
+        if (base::Contains(favicon_scales, rep.scale()))
+            bitmaps.push_back(rep.GetBitmap());
     }
     return toQIcon(bitmaps);
 }
@@ -289,42 +289,6 @@ QList<QSslCertificate> toCertificateChain(net::X509Certificate *certificate)
     for (auto &&buffer : certificate->intermediate_buffers())
         chain.append(toCertificate(buffer.get()));
     return chain;
-}
-
-Qt::InputMethodHints toQtInputMethodHints(ui::TextInputType inputType)
-{
-    switch (inputType) {
-    case ui::TEXT_INPUT_TYPE_TEXT:
-        return Qt::ImhPreferLowercase;
-    case ui::TEXT_INPUT_TYPE_SEARCH:
-        return Qt::ImhPreferLowercase | Qt::ImhNoAutoUppercase;
-    case ui::TEXT_INPUT_TYPE_PASSWORD:
-        return Qt::ImhSensitiveData | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase
-                | Qt::ImhHiddenText;
-    case ui::TEXT_INPUT_TYPE_EMAIL:
-        return Qt::ImhEmailCharactersOnly;
-    case ui::TEXT_INPUT_TYPE_NUMBER:
-        return Qt::ImhFormattedNumbersOnly;
-    case ui::TEXT_INPUT_TYPE_TELEPHONE:
-        return Qt::ImhDialableCharactersOnly;
-    case ui::TEXT_INPUT_TYPE_URL:
-        return Qt::ImhUrlCharactersOnly | Qt::ImhNoPredictiveText | Qt::ImhNoAutoUppercase;
-    case ui::TEXT_INPUT_TYPE_DATE_TIME:
-    case ui::TEXT_INPUT_TYPE_DATE_TIME_LOCAL:
-    case ui::TEXT_INPUT_TYPE_DATE_TIME_FIELD:
-        return Qt::ImhDate | Qt::ImhTime;
-    case ui::TEXT_INPUT_TYPE_DATE:
-    case ui::TEXT_INPUT_TYPE_MONTH:
-    case ui::TEXT_INPUT_TYPE_WEEK:
-        return Qt::ImhDate;
-    case ui::TEXT_INPUT_TYPE_TIME:
-        return Qt::ImhTime;
-    case ui::TEXT_INPUT_TYPE_TEXT_AREA:
-    case ui::TEXT_INPUT_TYPE_CONTENT_EDITABLE:
-        return Qt::ImhMultiLine | Qt::ImhPreferLowercase;
-    default:
-        return Qt::ImhNone;
-    }
 }
 
 } // namespace QtWebEngineCore

@@ -1,10 +1,12 @@
 // Copyright (C) 2023 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #ifndef AUTHENTICATOR_REQUEST_CLIENT_DELEGATE_QT_H
 #define AUTHENTICATOR_REQUEST_CLIENT_DELEGATE_QT_H
 
 #include "qtwebenginecoreglobal_p.h"
+#include "base/scoped_observation.h"
 #include "content/public/browser/authenticator_request_client_delegate.h"
 #include "content/public/browser/web_authentication_delegate.h"
 #include <unordered_map>
@@ -32,22 +34,28 @@ public:
     operator=(const AuthenticatorRequestClientDelegateQt &) = delete;
     ~AuthenticatorRequestClientDelegateQt();
 
-    // content::AuthenticatorRequestClientDelegate ovverrides
+    // content::AuthenticatorRequestClientDelegate overrides
     void SetRelyingPartyId(const std::string &rp_id) override;
     bool DoesBlockRequestOnFailure(InterestingFailureReason reason) override;
     void RegisterActionCallbacks(
-        base::OnceClosure cancel_callback,
-        base::RepeatingClosure start_over_callback,
-        AccountPreselectedCallback account_preselected_callback,
-        device::FidoRequestHandlerBase::RequestCallback request_callback,
-        base::RepeatingClosure bluetooth_adapter_power_on_callback,
-        base::RepeatingCallback<
-            void(device::FidoRequestHandlerBase::BlePermissionCallback)>
-            request_ble_permission_callback) override;
+            base::OnceClosure cancel_callback,
+            base::OnceClosure immediate_not_found_callback,
+            base::RepeatingClosure start_over_callback,
+            AccountPreselectedCallback account_preselected_callback,
+            PasswordSelectedCallback password_selected_callback,
+            device::FidoRequestHandlerBase::RequestCallback request_callback,
+            base::OnceClosure cancel_ui_timeout_callback,
+            base::RepeatingClosure bluetooth_adapter_power_on_callback,
+            base::RepeatingCallback<
+                    void(device::FidoRequestHandlerBase::BlePermissionCallback)>
+                    request_ble_permission_callback) override;
     void SelectAccount(
             std::vector<device::AuthenticatorGetAssertionResponse> responses,
             base::OnceCallback<void(device::AuthenticatorGetAssertionResponse)> callback) override;
     void SetUIPresentation(UIPresentation ui_presentation) override;
+
+    void StartObserving(device::FidoRequestHandlerBase *requestHandler) override;
+    void StopObserving(device::FidoRequestHandlerBase *requestHandler) override;
 
     // device::FidoRequestHandlerBase::Observer overrides:
     // This method will not be invoked until the observer is set.
@@ -74,6 +82,10 @@ private:
     AccountPreselectedCallback m_accountPreselectedCallback;
     device::FidoRequestHandlerBase::RequestCallback m_requestCallback;
     base::RepeatingClosure m_bluetoothAdapterPowerOnCallback;
+
+    base::ScopedObservation<device::FidoRequestHandlerBase,
+                            device::FidoRequestHandlerBase::Observer>
+            requestHandlerObservation{ this };
 
     // Select account details;
     std::vector<device::AuthenticatorGetAssertionResponse> m_authenticatorGetAssertionResponse;

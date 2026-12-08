@@ -1,5 +1,7 @@
 // Copyright (C) 2024 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
+
 #include "qquickwebengineprofileprototype_p.h"
 #include "qquickwebengineprofileprototype_p_p.h"
 #include "profile_adapter.h"
@@ -11,6 +13,10 @@
 #include <QCoreApplication>
 #include <QDir>
 #include <QStandardPaths>
+
+#if QT_CONFIG(ssl)
+#include <QtNetwork/qsslcertificate.h>
+#endif
 
 QT_BEGIN_NAMESPACE
 
@@ -75,7 +81,7 @@ void QQuickWebEngineProfilePrototype::setStorageName(const QString &storageName)
 /*!
     \qmlproperty string WebEngineProfilePrototype::persistentStoragePath
 
-    The path to the location where the persistent data for the browser and web content are
+    The path to the location where the persistent data for web content is
     stored. Persistent data includes persistent cookies, HTML5 local storage, and visited links.
 
     By default, the storage is located below
@@ -303,6 +309,7 @@ void QQuickWebEngineProfilePrototype::componentComplete()
             d_ptr->m_persistentCookiesPolicy = QQuickWebEngineProfile::NoPersistentCookies;
     }
 
+#if QT_CONFIG(ssl)
     QList<QSslCertificate> additionalCertificates;
     for (const auto &certFileName : std::as_const(d_ptr->m_additionalTrustedCertificateFiles)) {
         QFile certFile(certFileName);
@@ -323,6 +330,7 @@ void QQuickWebEngineProfilePrototype::componentComplete()
                              << QStringLiteral(" is not found. It will be skipped.");
         }
     }
+#endif
 
     auto profileAdapter = new QtWebEngineCore::ProfileAdapter(
             d_ptr->m_storageName, d_ptr->m_persistentStoragePath, d_ptr->m_cachePath,
@@ -331,21 +339,24 @@ void QQuickWebEngineProfilePrototype::componentComplete()
                     d_ptr->m_persistentCookiesPolicy),
             d_ptr->m_httpCacheMaxSize,
             QtWebEngineCore::ProfileAdapter::PersistentPermissionsPolicy(
-                    d_ptr->m_persistentPermissionsPolicy),
-            additionalCertificates);
+                    d_ptr->m_persistentPermissionsPolicy)
+#if QT_CONFIG(ssl)
+                    ,
+            additionalCertificates
+#endif
+    );
 
     d_ptr->profile.reset(new QQuickWebEngineProfile(
             new QQuickWebEngineProfilePrivate(profileAdapter), this->parent()));
-    d_ptr->profile->ensureQmlContext(this);
     d_ptr->m_isComponentComplete = true;
 }
 
 /*!
-    \qmlmethod QQuickWebEngineProfile *QQuickWebEngineProfilePrototype::instance()
+    \qmlmethod WebEngineProfile WebEngineProfilePrototype::instance()
 
     Returns an instance of WebEngineProfile.
 
-    \note This function will return a null pointer, if the \l persistentStoragePath
+    \note This function returns a null object if \l persistentStoragePath
     is already in use by another profile.
 */
 QQuickWebEngineProfile *QQuickWebEngineProfilePrototype::instance()

@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #ifndef RENDER_WIDGET_HOST_VIEW_QT_H
 #define RENDER_WIDGET_HOST_VIEW_QT_H
@@ -32,6 +33,9 @@ class TouchSelectionController;
 namespace QtWebEngineCore {
 
 class RenderWidgetHostViewQtDelegateClient;
+#if defined(Q_OS_MACOS)
+class PointerLockEventFilter;
+#endif
 class InputEventObserverQt;
 class TouchSelectionControllerClientQt;
 class WebContentsAccessibilityQt;
@@ -60,7 +64,7 @@ public:
     void SetSize(const gfx::Size& size) override;
     void SetBounds(const gfx::Rect&) override;
     gfx::NativeView GetNativeView() override;
-    gfx::NativeViewAccessible GetNativeViewAccessible() override { return nullptr; }
+    gfx::NativeViewAccessible GetNativeViewAccessible() override { return {}; }
     void Focus() override;
     bool HasFocus() override;
     bool IsPointerLocked() override;
@@ -68,7 +72,8 @@ public:
     bool IsSurfaceAvailableForCopy() override;
     void CopyFromSurface(const gfx::Rect &src_rect,
                          const gfx::Size &output_size,
-                         base::OnceCallback<void(const SkBitmap &)> callback) override;
+                         base::TimeDelta timeout,
+                         base::OnceCallback<void(const content::CopyFromSurfaceResult&)> callback) override;
     void ShowWithVisibility(content::PageVisibilityState page_visibility) override;
     void Hide() override;
     bool IsShowing() override;
@@ -82,9 +87,9 @@ public:
     input::CursorManager *GetCursorManager() override;
     void SetIsLoading(bool) override;
     void ImeCancelComposition() override;
-    void ImeCompositionRangeChanged(const gfx::Range &,
-                                    const std::optional<std::vector<gfx::Rect>> &,
-                                    const std::optional<std::vector<gfx::Rect>> &) override;
+    void ImeCompositionRangeChanged(
+        const gfx::Range &range,
+        const std::optional<std::vector<gfx::Rect>> &character_bounds) override;
     void RenderProcessGone() override;
     bool TransformPointToCoordSpaceForView(const gfx::PointF &point,
                                            input::RenderWidgetHostViewInput *target_view,
@@ -119,15 +124,16 @@ public:
     std::unique_ptr<content::SyntheticGestureTarget> CreateSyntheticGestureTarget() override;
     ui::Compositor *GetCompositor() override;
     std::optional<content::DisplayFeature> GetDisplayFeature() override;
-    void SetDisplayFeatureForTesting(const content::DisplayFeature*) override;
+    void DisableDisplayFeatureOverrideForEmulation() override {}
+    void OverrideDisplayFeatureForEmulation(const content::DisplayFeature*) override {}
     content::WebContentsAccessibility *GetWebContentsAccessibility() override;
 #if BUILDFLAG(IS_MAC)
-    void ShowSharePicker(
-        const std::string &title,
-        const std::string &text,
-        const std::string &url,
-        const std::vector<std::string> &file_paths,
-            blink::mojom::ShareService::ShareCallback callback) override { QT_NOT_YET_IMPLEMENTED }
+    void ShowSharePicker(const std::string &title, const std::string &text, const GURL &url,
+                         const std::vector<std::string> &file_paths,
+                         blink::mojom::ShareService::ShareCallback callback) override
+    {
+        QT_NOT_YET_IMPLEMENTED
+    }
     void SetActive(bool active) override { QT_NOT_YET_IMPLEMENTED }
     void SpeakSelection() override { QT_NOT_YET_IMPLEMENTED }
     void ShowDefinitionForSelection() override { QT_NOT_YET_IMPLEMENTED }
@@ -139,6 +145,7 @@ public:
     void CancelSuccessfulPresentationTimeRequestForHostAndDelegate() override {}
     void InvalidateLocalSurfaceIdAndAllocationGroup() override {}
     void OnRendererWidgetCreated() override;
+    void OnUnconfirmedTapConvertedToTap() override {}
 
     // Overridden from ui::GestureProviderClient.
     void OnGestureEvent(const ui::GestureEventData& gesture) override;
@@ -170,6 +177,11 @@ public:
     void handleWheelEvent(QWheelEvent *);
     void processMotionEvent(const ui::MotionEvent &motionEvent);
     void resetInputManagerState() { m_imState = 0; }
+    const ui::mojom::TextInputState *getTextInputState() const
+    {
+        return text_input_manager_ ? text_input_manager_->GetTextInputState() : nullptr;
+    }
+    Qt::InputMethodHints inputMethodHints() const;
 
     // Called from WebContentsAdapter.
     gfx::SizeF lastContentsSize() const { return m_lastContentsSize; }
@@ -178,7 +190,6 @@ public:
     ui::TouchSelectionController *getTouchSelectionController() const { return m_touchSelectionController.get(); }
     TouchSelectionControllerClientQt *getTouchSelectionControllerClient() const { return m_touchSelectionControllerClient.get(); }
     blink::mojom::FrameWidgetInputHandler *getFrameWidgetInputHandler();
-    ui::TextInputType getTextInputType() const;
 
     void synchronizeVisualProperties(
             const std::optional<viz::LocalSurfaceId> &childSurfaceId);
@@ -197,7 +208,7 @@ private:
 
     std::unique_ptr<input::CursorManager> m_cursorManager;
 
-    ui::FilteredGestureProvider m_gestureProvider;
+    scoped_refptr<ui::FilteredGestureProvider> m_gestureProvider;
 
     viz::FrameSinkId m_frameSinkId;
     std::unique_ptr<RenderWidgetHostViewQtDelegateClient> m_delegateClient;
@@ -207,6 +218,9 @@ private:
     WebContentsAdapterClient *m_adapterClient = nullptr;
 
     bool m_isMouseLocked = false;
+#if defined(Q_OS_MACOS)
+    std::unique_ptr<PointerLockEventFilter> m_pointerLockEventFilter;
+#endif
     bool m_visible = false;
     bool m_deferredShow = false;
     gfx::PointF m_lastScrollOffset;
@@ -233,6 +247,9 @@ private:
     std::unique_ptr<ui::TouchSelectionController> m_touchSelectionController;
     gfx::SelectionBound m_selectionStart;
     gfx::SelectionBound m_selectionEnd;
+
+    // Popup
+    bool m_isPopupInitializing = false;
 };
 
 class WebContentsAccessibilityQt : public content::WebContentsAccessibility

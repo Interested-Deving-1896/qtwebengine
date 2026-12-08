@@ -1,5 +1,6 @@
 // Copyright (C) 2022 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 // based on chromium/ui/base/pointer/pointer_device_linux.cc
 // Copyright (c) 2013 The Chromium Authors. All rights reserved.
@@ -58,6 +59,11 @@ int GetAvailableHoverTypes()
         return HOVER_TYPE_HOVER;
 
     return HOVER_TYPE_NONE;
+}
+
+std::pair<int, int> GetAvailablePointerAndHoverTypesImpl()
+{
+    return {GetAvailablePointerTypes(), GetAvailableHoverTypes()};
 }
 
 TouchScreensAvailability GetTouchScreensAvailability()

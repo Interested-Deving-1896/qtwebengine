@@ -4,7 +4,10 @@
 
 #include "ozone_platform_qt.h"
 
+#include "gl_egl_utility_qt.h"
+
 #include "build/build_config.h"
+#include "base/functional/callback_helpers.h"
 #include "base/no_destructor.h"
 #include "base/task/thread_pool.h"
 #include "media/gpu/buildflags.h"
@@ -23,7 +26,6 @@
 #include "ui/ozone/public/platform_screen.h"
 #include "ui/ozone/public/stub_input_controller.h"
 #include "ui/ozone/public/system_input_injector.h"
-#include "ui/ozone/platform/wayland/gpu/wayland_gl_egl_utility.h"
 #include "ui/platform_window/platform_window_delegate.h"
 #include "ui/platform_window/platform_window_init_properties.h"
 
@@ -40,12 +42,13 @@
 #include <filesystem>
 #endif // BUILDFLAG(USE_XKBCOMMON)
 
-#if BUILDFLAG(IS_OZONE_X11)
-#include "ui/gfx/linux/gpu_memory_buffer_support_x11.h"
-#include "ui/ozone/platform/x11/gl_egl_utility_x11.h"
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+#include "ui/gfx/linux/gbm_support_x11.h"
 
 extern void *GetQtXDisplay();
 #endif
+
+#include <mutex>
 
 namespace ui {
 
@@ -80,7 +83,8 @@ public:
         }
         return properties;
     }
-    bool IsNativePixmapConfigSupported(gfx::BufferFormat format, gfx::BufferUsage usage) const override;
+    bool IsNativePixmapConfigSupported(viz::SharedImageFormat format,
+                                       gfx::BufferUsage usage) const override;
     bool IsWindowCompositingSupported() const override { return false; }
 
 private:
@@ -112,12 +116,16 @@ OzonePlatformQt::~OzonePlatformQt() {}
 const ui::OzonePlatform::PlatformProperties &OzonePlatformQt::GetPlatformProperties()
 {
     static base::NoDestructor<ui::OzonePlatform::PlatformProperties> properties;
-    static bool initialized = false;
-    if (!initialized) {
-        DCHECK(m_supportsNativePixmaps);
-        properties->fetch_buffer_formats_for_gmb_on_gpu = m_supportsNativePixmaps.value();
-        initialized = true;
-    }
+    static std::once_flag flag;
+    std::call_once(flag, [this]() {
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+        if (GetQtXDisplay()) {
+            properties->message_pump_type_for_viz_compositor =
+                    base::MessagePumpType::UI;
+            properties->skia_can_fall_back_to_x11 = true;
+        }
+#endif
+    });
 
     return *properties;
 }
@@ -211,18 +219,22 @@ static std::string getCurrentKeyboardLayout()
 bool OzonePlatformQt::InitializeUI(const ui::OzonePlatform::InitParams &)
 {
 #if BUILDFLAG(USE_XKBCOMMON)
+    // The expected xkb path is hard-coded in XkbKeyboardLayoutEngine.
     std::string xkb_path("/usr/share/X11/xkb");
     std::string layout = getCurrentKeyboardLayout();
-    if (layout.empty() || !std::filesystem::exists(xkb_path) || std::filesystem::is_empty(xkb_path)) {
-        LOG(WARNING) << "Failed to load keymap file, falling back to StubKeyboardLayoutEngine";
-        m_keyboardLayoutEngine = std::make_unique<StubKeyboardLayoutEngine>();
-    } else {
+    if (!layout.empty() && std::filesystem::exists(xkb_path)
+        && !std::filesystem::is_empty(xkb_path)) {
         m_keyboardLayoutEngine = std::make_unique<XkbKeyboardLayoutEngine>(m_xkbEvdevCodeConverter);
         m_keyboardLayoutEngine->SetCurrentLayoutByName(layout, base::DoNothing());
+        VLOG(1) << "Keymap file loaded for: " << layout;
+    } else {
+        VLOG(1) << "Failed to load keymap file for: " << layout;
+        VLOG(1) << "Falling back to StubKeyboardLayoutEngine.";
     }
-#else
-    m_keyboardLayoutEngine = std::make_unique<StubKeyboardLayoutEngine>();
 #endif // BUILDFLAG(USE_XKBCOMMON)
+
+    if (!m_keyboardLayoutEngine)
+        m_keyboardLayoutEngine = std::make_unique<StubKeyboardLayoutEngine>();
 
     KeyboardLayoutEngineManager::SetKeyboardLayoutEngine(m_keyboardLayoutEngine.get());
 
@@ -238,12 +250,12 @@ void OzonePlatformQt::InitializeGPU(const ui::OzonePlatform::InitParams &params)
 {
     surface_factory_ozone_.reset(new QtWebEngineCore::SurfaceFactoryQt());
 
-#if BUILDFLAG(IS_OZONE_X11)
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
     if (params.enable_native_gpu_memory_buffers) {
         base::ThreadPool::PostTask(FROM_HERE,
                                    base::BindOnce([]()
             {
-                ui::GpuMemoryBufferSupportX11::GetInstance();
+                ui::GBMSupportX11::GetInstance();
             }));
     }
 #endif
@@ -255,21 +267,19 @@ std::unique_ptr<InputMethod> OzonePlatformQt::CreateInputMethod(ImeKeyEventDispa
     return nullptr;
 }
 
-bool OzonePlatformQt::IsNativePixmapConfigSupported(gfx::BufferFormat format, gfx::BufferUsage usage) const
+bool OzonePlatformQt::IsNativePixmapConfigSupported(viz::SharedImageFormat format,
+                                                    gfx::BufferUsage usage) const
 {
+    if (usage == gfx::BufferUsage::SCANOUT_CPU_READ_WRITE && format == viz::MultiPlaneFormat::kNV12)
+        return false;
+
     return gfx::ClientNativePixmapDmaBuf::IsConfigurationSupported(format, usage);
 }
 
 PlatformGLEGLUtility *OzonePlatformQt::GetPlatformGLEGLUtility()
 {
-    if (!gl_egl_utility_) {
-#if BUILDFLAG(IS_OZONE_X11)
-        if (GetQtXDisplay())
-            gl_egl_utility_ = std::make_unique<GLEGLUtilityX11>();
-        else
-#endif
-            gl_egl_utility_ = std::make_unique<WaylandGLEGLUtility>();
-    }
+    if (!gl_egl_utility_)
+        gl_egl_utility_ = std::make_unique<GLEGLUtilityQt>();
     return gl_egl_utility_.get();
 }
 

@@ -24,6 +24,7 @@
 #include "base/values.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/task/thread_pool.h"
+#include "base/unguessable_token.h"
 #include "chrome/browser/printing/print_job_manager.h"
 #include "chrome/browser/printing/printer_query.h"
 #include "components/printing/common/print.mojom.h"
@@ -43,14 +44,14 @@ namespace {
 
 static const qreal kMicronsToMillimeter = 1000.0f;
 
-static QSharedPointer<QByteArray> GetStdVectorFromHandle(const base::ReadOnlySharedMemoryRegion &handle)
+static std::shared_ptr<QByteArray> GetStdVectorFromHandle(const base::ReadOnlySharedMemoryRegion &handle)
 {
     base::ReadOnlySharedMemoryMapping map = handle.Map();
     if (!map.IsValid())
-        return QSharedPointer<QByteArray>(new QByteArray);
+        return std::shared_ptr<QByteArray>(new QByteArray);
 
     const char* data = static_cast<const char*>(map.memory());
-    return QSharedPointer<QByteArray>(new QByteArray(data, map.size()));
+    return std::shared_ptr<QByteArray>(new QByteArray(data, map.size()));
 }
 
 // Write the PDF file to disk.
@@ -70,9 +71,9 @@ static void SavePdfFile(scoped_refptr<base::RefCountedSharedMemoryMapping> data,
                    base::BindOnce(std::move(saveCallback), success));
 }
 
-static base::Value::Dict createPrintSettings()
+static base::DictValue createPrintSettings()
 {
-    base::Value::Dict printSettings;
+    base::DictValue printSettings;
     // TO DO: Check if we can use the request ID from Qt here somehow.
     static int internalRequestId = 0;
 
@@ -97,22 +98,22 @@ static base::Value::Dict createPrintSettings()
     printSettings.Set(printing::kSettingRasterizePdf, base::Value(false));
     printSettings.Set(printing::kSettingScaleFactor, 100);
     printSettings.Set(printing::kSettingDeviceName, "");
-    printSettings.Set(printing::kPreviewUIID, 12345678);
+    printSettings.Set(printing::kPreviewUIID, base::UnguessableToken::Create().ToString());
 
     return printSettings;
 }
 
-static base::Value::Dict createPrintSettingsFromQPageLayout(const QPageLayout &pageLayout,
-                                                            bool useCSSMargins)
+static base::DictValue createPrintSettingsFromQPageLayout(const QPageLayout &pageLayout,
+                                                          bool useCSSMargins)
 {
-    base::Value::Dict printSettings = createPrintSettings();
+    base::DictValue printSettings = createPrintSettings();
 
     if (useCSSMargins) {
         printSettings.Set(printing::kSettingMarginsType,
                           (int)printing::mojom::MarginType::kDefaultMargins);
     } else {
         QMargins pageMarginsInPoints = pageLayout.marginsPoints();
-        base::Value::Dict marginsDict;
+        base::DictValue marginsDict;
         marginsDict.Set(printing::kSettingMarginTop, pageMarginsInPoints.top());
         marginsDict.Set(printing::kSettingMarginBottom, pageMarginsInPoints.bottom());
         marginsDict.Set(printing::kSettingMarginLeft, pageMarginsInPoints.left());
@@ -127,7 +128,7 @@ static base::Value::Dict createPrintSettingsFromQPageLayout(const QPageLayout &p
 
     // Set page size attributes, Chromium expects these in micrometers
     QRectF pageSizeInMillimeter = pageLayout.pageSize().rect(QPageSize::Millimeter);
-    base::Value::Dict sizeDict;
+    base::DictValue sizeDict;
     sizeDict.Set(printing::kSettingMediaSizeWidthMicrons, int(pageSizeInMillimeter.width() * kMicronsToMillimeter));
     sizeDict.Set(printing::kSettingMediaSizeHeightMicrons, int(pageSizeInMillimeter.height() * kMicronsToMillimeter));
     printSettings.Set(printing::kSettingMediaSize, std::move(sizeDict));
@@ -135,11 +136,11 @@ static base::Value::Dict createPrintSettingsFromQPageLayout(const QPageLayout &p
     return printSettings;
 }
 
-static base::Value::List createPageRangeSettings(const QList<QPageRanges::Range> &ranges)
+static base::ListValue createPageRangeSettings(const QList<QPageRanges::Range> &ranges)
 {
-    base::Value::List pageRangeArray;
+    base::ListValue pageRangeArray;
     for (int i = 0; i < ranges.count(); i++) {
-        base::Value::Dict pageRange;
+        base::DictValue pageRange;
         pageRange.Set(printing::kSettingPageRangeFrom, ranges.at(i).from);
         pageRange.Set(printing::kSettingPageRangeTo, ranges.at(i).to);
         pageRangeArray.Append(std::move(pageRange));
@@ -189,14 +190,14 @@ void PrintViewManagerQt::PrintToPDFWithCallback(const QPageLayout &pageLayout,
     // If there already is a pending print in progress, don't try starting another one.
     if (!m_printSettings.empty()) {
         content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
-                       base::BindOnce(std::move(callback), QSharedPointer<QByteArray>()));
+                       base::BindOnce(std::move(callback), std::shared_ptr<QByteArray>()));
         return;
     }
 
     m_pdfPrintCallback = std::move(callback);
     if (!PrintToPDFInternal(pageLayout, pageRanges, printInColor, frameId)) {
         content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
-                       base::BindOnce(std::move(m_pdfPrintCallback), QSharedPointer<QByteArray>()));
+                       base::BindOnce(std::move(m_pdfPrintCallback), std::shared_ptr<QByteArray>()));
 
         resetPdfState();
     }
@@ -259,6 +260,11 @@ bool PrintViewManagerQt::PrintToPDFInternal(const QPageLayout &pageLayout,
             return false;
         rfh = ftn->current_frame_host();
     }
+
+    if (rfh && rfh->IsNestedWithinFencedFrame()) {
+        return false;
+    }
+
     GetPrintRenderFrame(rfh)->InitiatePrintPreview(false);
 
     DCHECK(!m_printPreviewRfh);
@@ -308,7 +314,7 @@ void PrintViewManagerQt::NavigationStopped()
 {
     if (!m_pdfPrintCallback.is_null()) {
         content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
-                       base::BindOnce(std::move(m_pdfPrintCallback), QSharedPointer<QByteArray>()));
+                       base::BindOnce(std::move(m_pdfPrintCallback), std::shared_ptr<QByteArray>()));
     }
     resetPdfState();
     PrintViewManagerBaseQt::NavigationStopped();
@@ -319,7 +325,7 @@ void PrintViewManagerQt::PrimaryMainFrameRenderProcessGone(base::TerminationStat
     PrintViewManagerBaseQt::PrimaryMainFrameRenderProcessGone(status);
     if (!m_pdfPrintCallback.is_null()) {
         content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
-                       base::BindOnce(std::move(m_pdfPrintCallback), QSharedPointer<QByteArray>()));
+                       base::BindOnce(std::move(m_pdfPrintCallback), std::shared_ptr<QByteArray>()));
     }
     resetPdfState();
 }
@@ -388,9 +394,8 @@ void PrintViewManagerQt::RequestPrintPreview(printing::mojom::RequestPrintPrevie
     PrintPreviewDone();
 }
 
-void PrintViewManagerQt::CheckForCancel(int32_t preview_ui_id,
-                                        int32_t request_id,
-                                        CheckForCancelCallback callback)
+void PrintViewManagerQt::CheckForCancel(const base::UnguessableToken &preview_ui_id,
+                                        int32_t request_id, CheckForCancelCallback callback)
 {
     Q_UNUSED(preview_ui_id);
     Q_UNUSED(request_id);
@@ -416,7 +421,7 @@ void PrintViewManagerQt::MetafileReadyForPrinting(printing::mojom::DidPreviewDoc
     resetPdfState();
 
     if (!pdf_print_callback.is_null()) {
-        QSharedPointer<QByteArray> data_array = GetStdVectorFromHandle(params->content->metafile_data_region);
+        std::shared_ptr<QByteArray> data_array = GetStdVectorFromHandle(params->content->metafile_data_region);
         content::GetUIThreadTaskRunner({})->PostTask(FROM_HERE,
                        base::BindOnce(std::move(pdf_print_callback), data_array));
     } else {

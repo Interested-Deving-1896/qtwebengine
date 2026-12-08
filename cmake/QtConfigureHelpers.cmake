@@ -189,6 +189,24 @@ function(qt_webengine_configure_check check)
     endforeach()
 endfunction()
 
+# trivial wrapper around qt_webengine_configure_check to avoid excessive typing
+macro(qt_webengine_configure_check_for_optional_unix lib condition)
+    string(SUBSTRING ${lib} 0 1 first_letter)
+    string(TOUPPER ${first_letter} first_letter)
+    string(REGEX REPLACE "^.(.*)" "${first_letter}\\1" lib_cap "${lib}")
+    qt_webengine_configure_check(${lib}
+        MODULES QtWebEngine
+        CONDITION NOT UNIX OR ${condition}
+        MESSAGE "No ${lib} library with version ${QT_CONFIGURE_CHECK_${lib}_version} or later. Using built-in one"
+        DOCUMENTATION "${lib_cap} library version ${QT_CONFIGURE_CHECK_${lib}_version}
+            or later. (optional, built-in used otherwise)"
+        TAGS MACOS_PLATFORM LINUX_PLATFORM
+        OPTIONAL
+    )
+    unset(first_letter)
+    unset(lib_cap)
+endmacro()
+
 function(qt_webengine_configure_check_for_ulimit)
     message(STATUS "Checking 'ulimit -n'")
     execute_process(COMMAND bash -c "ulimit -n"
@@ -207,6 +225,23 @@ function(qt_webengine_configure_check_for_ulimit)
         else()
             set(PRINT_BFD_LINKER_WARNING ON PARENT_SCOPE)
         endif()
+    endif()
+endfunction()
+
+function(qt_webengine_check_for_metal_toolchain)
+    message(STATUS "Checking for Metal Toolchain")
+    _qt_internal_execute_xcrun(metal_output
+        XCRUN_ARGS metal --version
+        OUT_ERROR_VAR xcrun_error
+    )
+    string(REGEX MATCHALL "Apple metal version [0-9]+\.[0-9]+" metal_version "${metal_output}")
+    if(NOT "x${metal_version}" STREQUAL "x")
+        message(STATUS "Found Metal version: ${metal_version}")
+        set(TEST_metal_toolchain TRUE PARENT_SCOPE)
+    elseif(NOT "x${xcrun_error}" STREQUAL "x")
+        set(TEST_metal_toolchain FALSE PARENT_SCOPE)
+    else()
+        set(TEST_metal_toolchain FALSE PARENT_SCOPE)
     endif()
 endfunction()
 
@@ -267,42 +302,49 @@ function(qt_webengine_configure_check_coin white_list_file webengine_check pdf_c
     if("${webengine_check}" STREQUAL "" OR "${pdf_check}" STREQUAL "")
         return()
     endif()
+
     set(coin_id $ENV{COIN_PLATFORM_ID})
-    if(coin_id)
-        set(res OFF)
-        file(READ ${white_list_file} white_list)
-        string(REPLACE "\n" ";" white_list "${white_list}")
-        foreach(line IN LISTS white_list)
-            string(REPLACE " " ";" line "${line}")
-            list(REMOVE_ITEM line "")
-            if(NOT line)
-                continue()
-            endif()
-            list(POP_FRONT line id)
-            if(id MATCHES "^#") # skip comments
-                continue()
-            endif()
-            if(id)
-               set(${id} ${line})
-            endif()
-        endforeach()
-        if(DEFINED ${coin_id})
-            list(POP_FRONT ${coin_id} webengine_build)
-            list(POP_FRONT ${coin_id} pdf_build)
-            set(res ON)
-            if(webengine_build AND NOT webengine_check)
-                set(res OFF)
-            endif()
-            if(pdf_build AND NOT pdf_check)
-                set(res OFF)
-            endif()
-        else()
+    if(NOT coin_id)
+        return()
+    endif()
+    set(coin_branch $ENV{TESTED_MODULE_BRANCH_COIN})
+    message(STATUS "Coin sanity check, build platform: ${coin_id}, branch: ${coin_branch}")
+
+    file(STRINGS ${white_list_file} white_list)
+    foreach(line IN LISTS white_list)
+        string(REGEX REPLACE "[ \t]+" ";" line "${line}")
+        list(REMOVE_ITEM line "")
+        if(NOT line)
+            continue()
+        endif()
+        list(POP_FRONT line id)
+        if(id MATCHES "^#") # skip comments
+            continue()
+        endif()
+        set(coin_node_${id} ${line})
+    endforeach()
+
+    if(NOT DEFINED coin_node_${coin_id})
+        if(NOT coin_branch OR coin_branch STREQUAL "dev")
             message(WARNING "Undefined coin sanity check for ${coin_id} platform")
             return()
         endif()
-        if(NOT res)
-            message(FATAL_ERROR "!!! Coin sanity check failed for ${coin_id} platform with:
-           (qtwebegine=${QT_CONFIGURE_CHECK_qtwebengine_build} qtpdf=${QT_CONFIGURE_CHECK_qtpdf_build}), but expected: (qtwebengine=${webengine_build} qtpdf=${pdf_build})")
-        endif()
+        message(FATAL_ERROR "!!! Undefined coin sanity check for ${coin_id} platform")
     endif()
+
+    list(POP_FRONT coin_node_${coin_id} expected_webengine expected_pdf)
+    set(res ON)
+    if(expected_webengine AND NOT webengine_check)
+        set(res OFF)
+    endif()
+    if(expected_pdf AND NOT pdf_check)
+        set(res OFF)
+    endif()
+
+    if(NOT res)
+        message(FATAL_ERROR "!!! Coin sanity check failed for ${coin_id} platform with: "
+            "(qtwebengine=${webengine_check} qtpdf=${pdf_check}), "
+            "but expected: (qtwebengine=${expected_webengine} qtpdf=${expected_pdf})")
+    endif()
+    message(STATUS "Coin sanity check passed: (qtwebengine=${webengine_check} qtpdf=${pdf_check})")
 endfunction()

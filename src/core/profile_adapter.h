@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 //
 //  W A R N I N G
@@ -16,6 +17,7 @@
 #define PROFILE_ADAPTER_H
 
 #include <QtWebEngineCore/private/qtwebenginecoreglobal_p.h>
+#include <QtWebEngineCore/private/qwebenginepermission_p.h>
 
 #include <QHash>
 #include <QList>
@@ -96,8 +98,12 @@ public:
             PersistentCookiesPolicy persistentCookiesPolicy = AllowPersistentCookies,
             int httpCacheMaximumSize = 0,
             PersistentPermissionsPolicy persistentPermissionPolicy =
-                    PersistentPermissionsPolicy::StoreOnDisk,
-            const QList<QSslCertificate> &additionalTrustedCertificates = {});
+                    PersistentPermissionsPolicy::StoreOnDisk
+#if QT_CONFIG(ssl)
+            ,
+            const QList<QSslCertificate> &additionalTrustedCertificates = {}
+#endif
+    );
     virtual ~ProfileAdapter();
 
     static ProfileAdapter* createDefaultProfileAdapter();
@@ -187,9 +193,9 @@ public:
     UserResourceControllerHost *userResourceController();
 
     void setPermission(const QUrl &origin, QWebEnginePermission::PermissionType permissionType,
-        QWebEnginePermission::State state, content::RenderFrameHost *rfh = nullptr);
+        QWebEnginePermission::State state, int childId = -1, const std::string &serializedToken = std::string());
     QWebEnginePermission::State getPermissionState(const QUrl &origin, QWebEnginePermission::PermissionType permissionType,
-        content::RenderFrameHost *rfh = nullptr);
+        int childId = -1, const std::string &serializedToken = std::string());
     QList<QWebEnginePermission> listPermissions(const QUrl &origin = QUrl(),
         QWebEnginePermission::PermissionType permissionType = QWebEnginePermission::PermissionType::Unsupported);
 
@@ -203,14 +209,17 @@ public:
     void setClientHintsEnabled(bool enabled);
     void resetClientHints();
 
+    void setCryptoModulePasswordFunction(std::function<std::string(std::string, std::string, bool)> passwordFunction);
+    const std::function<std::string(std::string, std::string, bool)> &cryptoModulePasswordFunction() const;
+
     void clearHttpCache();
 #if QT_CONFIG(webengine_extensions)
     QWebEngineExtensionManager *extensionManager();
 #endif
 #if QT_CONFIG(ssl)
     QWebEngineClientCertificateStore *clientCertificateStore();
-#endif
     QList<QSslCertificate> additionalTrustedCertificates() const;
+#endif
 
     QHash<QByteArray, QWeakPointer<UserNotificationController>> &ephemeralNotifications()
     {   return m_ephemeralNotifications; }
@@ -252,7 +261,9 @@ private:
     PersistentCookiesPolicy m_persistentCookiesPolicy;
     PersistentPermissionsPolicy m_persistentPermissionsPolicy;
     VisitedLinksPolicy m_visitedLinksPolicy;
+#if QT_CONFIG(ssl)
     QList<QSslCertificate> m_additionalTrustedCertificates;
+#endif
     QHash<QByteArray, QPointer<QWebEngineUrlSchemeHandler>> m_customUrlSchemeHandlers;
     QHash<QByteArray, QWeakPointer<UserNotificationController>> m_ephemeralNotifications;
     QHash<QByteArray, QSharedPointer<UserNotificationController>> m_persistentNotifications;
@@ -267,6 +278,7 @@ private:
 #if QT_CONFIG(webengine_extensions)
     std::unique_ptr<QWebEngineExtensionManager> m_extensionManager;
 #endif
+    std::function<std::string(std::string, std::string, bool)> m_cryptoModulePasswordFunction;
 
     Q_DISABLE_COPY(ProfileAdapter)
 };

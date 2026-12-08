@@ -52,6 +52,7 @@
 #include <QMimeData>
 #include <QtCore/QPointer>
 #include <QRect>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QVariant>
@@ -131,6 +132,10 @@ QWebEnginePagePrivate::~QWebEnginePagePrivate()
 {
     delete history;
     delete settings;
+#if QT_CONFIG(webengine_printing_and_pdf)
+    if (printerThread)
+        printerThread->requestInterruption();
+#endif
     profile->d_ptr->removeWebContentsAdapterClient(this);
 }
 
@@ -283,7 +288,7 @@ void QWebEnginePagePrivate::printToPdf(const QString &filePath, const QPageLayou
     adapter->printToPDF(layout, ranges, filePath, frameId);
 }
 
-void QWebEnginePagePrivate::printToPdf(std::function<void(QSharedPointer<QByteArray>)> &&callback,
+void QWebEnginePagePrivate::printToPdf(QtPrivate::SlotObjUniquePtr callback,
                                        const QPageLayout &layout, const QPageRanges &ranges,
                                        quint64 frameId)
 {
@@ -513,15 +518,18 @@ void QWebEnginePagePrivate::windowCloseRejected()
 }
 
 void QWebEnginePagePrivate::runJavaScript(const QString &script, quint32 worldId, quint64 frameId,
-                                          const std::function<void(const QVariant &)> &callback)
+                                          QtPrivate::SlotObjUniquePtr callback)
 {
     ensureInitialized();
     if (adapter->lifecycleState() == WebContentsAdapter::LifecycleState::Discarded) {
         qWarning("runJavaScript: disabled in Discarded state");
-        if (callback)
-            callback(QVariant());
+        if (callback) {
+            QVariant var;
+            void* argv[] = { nullptr, &var };
+            callback->call(nullptr, argv);
+        }
     } else
-        adapter->runJavaScript(script, worldId, frameId, callback);
+        adapter->runJavaScript(script, worldId, frameId, std::move(callback));
 }
 
 void QWebEnginePagePrivate::didFetchDocumentMarkup(quint64 requestId, const QString& result)
@@ -536,13 +544,15 @@ void QWebEnginePagePrivate::didFetchDocumentInnerText(quint64 requestId, const Q
         callback(result);
 }
 
-void QWebEnginePagePrivate::didPrintPage(QSharedPointer<QByteArray> result)
+void QWebEnginePagePrivate::didPrintPage(std::shared_ptr<QByteArray> result)
 {
 #if QT_CONFIG(webengine_printing_and_pdf)
+    Q_Q(QWebEnginePage);
     Q_ASSERT(currentPrinter);
-    if (view)
-        view->didPrintPage(currentPrinter, result);
-    else
+    if (view) {
+        printerThread = view->didPrintPage(currentPrinter, result);
+        QObject::connect(printerThread, &QThread::finished, q, [this]() { printerThread = nullptr; });
+    } else
         currentPrinter = nullptr;
 #else
     // should not get here
@@ -590,49 +600,6 @@ void QWebEnginePagePrivate::showColorDialog(QSharedPointer<ColorChooserControlle
         view->showColorDialog(controller);
 }
 
-void QWebEnginePagePrivate::runMediaAccessPermissionRequest(const QUrl &securityOrigin, WebContentsAdapterClient::MediaRequestFlags requestFlags)
-{
-    Q_Q(QWebEnginePage);
-    QWebEnginePermission::PermissionType permissionType;
-
-    if (requestFlags.testFlag(WebContentsAdapterClient::MediaAudioCapture)
-            && requestFlags.testFlag(WebContentsAdapterClient::MediaVideoCapture))
-        permissionType = QWebEnginePermission::PermissionType::MediaAudioVideoCapture;
-    else if (requestFlags.testFlag(WebContentsAdapterClient::MediaAudioCapture))
-        permissionType = QWebEnginePermission::PermissionType::MediaAudioCapture;
-    else if (requestFlags.testFlag(WebContentsAdapterClient::MediaVideoCapture))
-        permissionType = QWebEnginePermission::PermissionType::MediaVideoCapture;
-    else if (requestFlags.testFlag(WebContentsAdapterClient::MediaDesktopAudioCapture)
-            && requestFlags.testFlag(WebContentsAdapterClient::MediaDesktopVideoCapture))
-        permissionType = QWebEnginePermission::PermissionType::DesktopAudioVideoCapture;
-    else // if (requestFlags.testFlag(WebContentsAdapterClient::MediaDesktopVideoCapture))
-        permissionType = QWebEnginePermission::PermissionType::DesktopVideoCapture;
-
-    Q_EMIT q->permissionRequested(createFeaturePermissionObject(securityOrigin, permissionType));
-
-#if QT_DEPRECATED_SINCE(6, 8)
-    QT_WARNING_PUSH
-    QT_WARNING_DISABLE_DEPRECATED
-    QWebEnginePage::Feature deprecatedFeature;
-
-    if (requestFlags.testFlag(WebContentsAdapterClient::MediaAudioCapture)
-            && requestFlags.testFlag(WebContentsAdapterClient::MediaVideoCapture))
-        deprecatedFeature = QWebEnginePage::MediaAudioVideoCapture;
-    else if (requestFlags.testFlag(WebContentsAdapterClient::MediaAudioCapture))
-        deprecatedFeature = QWebEnginePage::MediaAudioCapture;
-    else if (requestFlags.testFlag(WebContentsAdapterClient::MediaVideoCapture))
-        deprecatedFeature = QWebEnginePage::MediaVideoCapture;
-    else if (requestFlags.testFlag(WebContentsAdapterClient::MediaDesktopAudioCapture)
-            && requestFlags.testFlag(WebContentsAdapterClient::MediaDesktopVideoCapture))
-        deprecatedFeature = QWebEnginePage::DesktopAudioVideoCapture;
-    else // if (requestFlags.testFlag(WebContentsAdapterClient::MediaDesktopVideoCapture))
-        deprecatedFeature = QWebEnginePage::DesktopVideoCapture;
-
-    Q_EMIT q->featurePermissionRequested(securityOrigin, deprecatedFeature);
-    QT_WARNING_POP
-#endif // QT_DEPRECATED_SINCE(6, 8)
-}
-
 #if QT_DEPRECATED_SINCE(6, 8)
 QT_WARNING_PUSH
 QT_WARNING_DISABLE_DEPRECATED
@@ -668,33 +635,19 @@ static QWebEnginePage::Feature toDeprecatedFeature(QWebEnginePermission::Permiss
 QT_WARNING_POP
 #endif // QT_DEPRECATED_SINCE(6, 8)
 
-void QWebEnginePagePrivate::runFeaturePermissionRequest(QWebEnginePermission::PermissionType permissionType, const QUrl &securityOrigin)
+void QWebEnginePagePrivate::runFeaturePermissionRequest(
+        QWebEnginePermission::PermissionType permissionType,
+        const QUrl &securityOrigin,
+        int childId, const std::string &serializedToken)
 {
     Q_Q(QWebEnginePage);
 
-    if (QWebEnginePermission::isPersistent(permissionType)) {
-        Q_EMIT q->permissionRequested(createFeaturePermissionObject(securityOrigin, permissionType));
-#if QT_DEPRECATED_SINCE(6, 8)
-        QT_WARNING_PUSH
-        QT_WARNING_DISABLE_DEPRECATED
-        Q_EMIT q->featurePermissionRequested(securityOrigin, toDeprecatedFeature(permissionType));
-        QT_WARNING_POP
-#endif // QT_DEPRECATED_SINCE(6, 8)
-        return;
-    }
-
-    Q_UNREACHABLE();
-}
-
-void QWebEnginePagePrivate::runMouseLockPermissionRequest(const QUrl &securityOrigin)
-{
-    Q_Q(QWebEnginePage);
-    Q_EMIT q->permissionRequested(createFeaturePermissionObject(securityOrigin, QWebEnginePermission::PermissionType::MouseLock));
-
+    Q_EMIT q->permissionRequested(QWebEnginePermission(
+        new QWebEnginePermissionPrivate(securityOrigin, permissionType, profileAdapter(), childId, serializedToken)));
 #if QT_DEPRECATED_SINCE(6, 8)
     QT_WARNING_PUSH
     QT_WARNING_DISABLE_DEPRECATED
-    Q_EMIT q->featurePermissionRequested(securityOrigin, QWebEnginePage::MouseLock);
+    Q_EMIT q->featurePermissionRequested(securityOrigin, toDeprecatedFeature(permissionType));
     QT_WARNING_POP
 #endif // QT_DEPRECATED_SINCE(6, 8)
 }
@@ -885,12 +838,6 @@ void QWebEnginePagePrivate::showWebAuthDialog(QWebEngineWebAuthUxRequest *reques
     Q_EMIT q->webAuthUxRequested(request);
 }
 
-QWebEnginePermission QWebEnginePagePrivate::createFeaturePermissionObject(const QUrl &securityOrigin, QWebEnginePermission::PermissionType feature)
-{
-    auto *returnPrivate = new QWebEnginePermissionPrivate(securityOrigin, feature, adapter, profileAdapter());
-    return QWebEnginePermission(returnPrivate);
-}
-
 QWebEnginePage::QWebEnginePage(QObject* parent)
     : QObject(parent)
     , d_ptr(new QWebEnginePagePrivate())
@@ -986,7 +933,10 @@ QWebEnginePage::QWebEnginePage(QObject* parent)
     \property QWebEnginePage::contentsSize
     \since 5.7
 
-    \brief The size of the page contents.
+    The size of the full page contents, measured in logical pixels. On devices with a
+    scale factor other than 100%, this will not correspond to the on-screen size; instead,
+    it will be the size before scaling is applied. In such cases, the size may contain
+    fractional values.
 */
 
 /*!
@@ -1001,10 +951,26 @@ QWebEnginePage::QWebEnginePage(QObject* parent)
     \fn void QWebEnginePage::recentlyAudibleChanged(bool recentlyAudible);
     \since 5.7
 
-    This signal is emitted when the page's audible state, \a recentlyAudible, changes, because
-    the audio is played or stopped.
+    This signal is emitted when the page's audible state, \a recentlyAudible, changes due to
+    audio being played or stopped.
 
-    \note The signal is also emitted when calling the setAudioMuted() method.
+    \note The signal is also emitted when the \l audioMuted property changes.
+    Also, if the audio is paused, this signal is emitted with an approximate \b{two-second
+    delay} from the moment the audio is paused.
+
+    If a web page contains two videos that are started in sequence, this signal
+    gets emitted only once for the first video to generate sound. After both
+    videos are stopped, the signal is emitted upon the last sound generated.
+    This means that the signal is emitted both when any kind of sound is
+    generated and when everything is completely silent within a web page,
+    regardless of the number of audio streams.
+
+    Spurious signal emissions might also happen. For example, when sound is
+    stopped, this signal gets emitted first with a value of \c true, and then
+    with a value of \c false. Further, when audio starts playing, the signal is
+    emitted twice with a value of \c true.
+
+    \sa recentlyAudible
 */
 
 /*!
@@ -1618,13 +1584,18 @@ void QWebEnginePagePrivate::contextMenuRequested(QWebEngineContextMenuRequest *d
     \sa acceptNavigationRequest()
 */
 
-void QWebEnginePagePrivate::navigationRequested(int navigationType, const QUrl &url, bool &accepted, bool isMainFrame, bool hasFormData)
+void QWebEnginePagePrivate::navigationRequested(int navigationType, const QUrl &url, bool &accepted,
+                                                bool isMainFrame, bool hasFormData,
+                                                bool userInitiated)
 {
     Q_Q(QWebEnginePage);
 
-    accepted = q->acceptNavigationRequest(url, static_cast<QWebEnginePage::NavigationType>(navigationType), isMainFrame);
+    accepted = q->acceptNavigationRequest(
+            url, static_cast<QWebEnginePage::NavigationType>(navigationType), isMainFrame);
     if (accepted) {
-        QWebEngineNavigationRequest navigationRequest(url, static_cast<QWebEngineNavigationRequest::NavigationType>(navigationType), isMainFrame, hasFormData);
+        QWebEngineNavigationRequest navigationRequest(
+                url, static_cast<QWebEngineNavigationRequest::NavigationType>(navigationType),
+                isMainFrame, hasFormData, userInitiated);
         Q_EMIT q->navigationRequested(navigationRequest);
         accepted = navigationRequest.isAccepted();
     }
@@ -1918,7 +1889,7 @@ void QWebEnginePage::setFeaturePermission(const QUrl &securityOrigin, QWebEngine
         Q_UNREACHABLE();
     }
 
-    d->adapter->setPermission(securityOrigin, f, s);
+    d->adapter->setPermission(securityOrigin, f, s, {});
 }
 QT_WARNING_POP
 #endif // QT_DEPRECATED_SINCE(6, 8)
@@ -2115,15 +2086,11 @@ void QWebEnginePage::setZoomFactor(qreal factor)
     }
 }
 
-void QWebEnginePage::runJavaScript(const QString& scriptSource, const std::function<void(const QVariant &)> &resultCallback)
-{
-    runJavaScript(scriptSource, QWebEngineScript::MainWorld, resultCallback);
-}
-
-void QWebEnginePage::runJavaScript(const QString& scriptSource, quint32 worldId, const std::function<void(const QVariant &)> &resultCallback)
+void QWebEnginePage::runJavaScriptImpl(const QString& scriptSource, quint32 worldId, QtPrivate::QSlotObjectBase *callback)
 {
     Q_D(QWebEnginePage);
-    d->runJavaScript(scriptSource, worldId, WebContentsAdapter::kUseMainFrameId, resultCallback);
+    QtPrivate::SlotObjUniquePtr callbackUniquePtr(callback);
+    d->runJavaScript(scriptSource, worldId, WebContentsAdapter::kUseMainFrameId, std::move(callbackUniquePtr));
 }
 
 /*!
@@ -2337,7 +2304,7 @@ QSizeF QWebEnginePage::contentsSize() const
     This signal is emitted when \a request is issued to load a page in a separate
     web engine window. This can either be because the current page requested it explicitly
     through a JavaScript call to \c window.open, or because the user clicked on a link
-    while holding Shift, Ctrl, or a built-in combination that triggers the page to open
+    while holding Shift, Cmd/Ctrl, or a built-in combination that triggers the page to open
     in a new window.
 
     The signal is handled by calling openIn() with the new page on the request.
@@ -2392,6 +2359,10 @@ void QWebEnginePage::printToPdf(const QString &filePath, const QPageLayout &layo
 }
 
 /*!
+    \fn template<typename Functor, QtWebEnginePrivate::if_callback_with_arg_t<Functor, const QByteArray &> = true> void QWebEnginePage::printToPdf(
+                    Functor &&resultCallback,
+                    const QPageLayout &layout = QPageLayout(QPageSize(QPageSize::A4), QPageLayout::Portrait, QMarginsF()),
+                    const QPageRanges &ranges = {})
     Renders the current content of the page into a PDF document and returns a byte array containing the PDF data
     as parameter to \a resultCallback.
     The page size and orientation of the produced PDF document are taken from the values specified in \a layout,
@@ -2402,25 +2373,27 @@ void QWebEnginePage::printToPdf(const QString &filePath, const QPageLayout &layo
 
     \note The \l QWebEnginePage::Stop web action can be used to interrupt this operation.
 
+    \note Before Qt WebEngine 6.140 \a resultCallback had to be copyable.
+
     \warning We guarantee that the callback (\a resultCallback) is always called, but it might be done
     during page destruction. When QWebEnginePage is deleted, the callback is triggered with an invalid
     value and it is not safe to use the corresponding QWebEnginePage or QWebEngineView instance inside it.
 */
-void QWebEnginePage::printToPdf(const std::function<void(const QByteArray&)> &resultCallback, const QPageLayout &layout, const QPageRanges &ranges)
+void QWebEnginePage::printToPdfImpl(QtPrivate::QSlotObjectBase *resultCallback, const QPageLayout &layout, const QPageRanges &ranges)
 {
 #if QT_CONFIG(webengine_printing_and_pdf)
     Q_D(QWebEnginePage);
     d->ensureInitialized();
-    std::function wrappedCallback = [resultCallback](QSharedPointer<QByteArray> result) {
-        if (resultCallback && result)
-            resultCallback(*result);
-    };
-    d->printToPdf(std::move(wrappedCallback), layout, ranges, WebContentsAdapter::kUseMainFrameId);
+    QtPrivate::SlotObjUniquePtr callback(resultCallback);
+    d->printToPdf(std::move(callback), layout, ranges, WebContentsAdapter::kUseMainFrameId);
 #else
     Q_UNUSED(layout);
     Q_UNUSED(ranges);
-    if (resultCallback)
-        resultCallback(QByteArray());
+    if (resultCallback) {
+        QByteArray res;
+        void *args[] = { nullptr, &res };
+        resultCallback->call(nullptr, args);
+    }
 #endif
 }
 

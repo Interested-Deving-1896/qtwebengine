@@ -26,7 +26,7 @@ class URLRequestCustomJob;
 class URLRequestCustomJobDelegate;
 class ProfileAdapter;
 
-// Used to comunicate between URLRequestCustomJob living on the IO thread
+// Used to communicate between URLRequestCustomJob living on the IO thread
 // and URLRequestCustomJobDelegate living on the UI thread.
 class URLRequestCustomJobProxy : public base::RefCountedThreadSafe<URLRequestCustomJobProxy>
 {
@@ -52,7 +52,7 @@ public:
     };
 
     URLRequestCustomJobProxy(Client *client,
-                             const std::string &scheme,
+                             std::string_view scheme,
                              QPointer<ProfileAdapter> profileAdapter);
     ~URLRequestCustomJobProxy();
 

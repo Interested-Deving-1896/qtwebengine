@@ -21,15 +21,13 @@ static QUrl startupUrl(const QCommandLineParser &parser)
         if (url.isValid())
             return url;
     }
-    return QUrl(QStringLiteral("chrome://qt"));
+    return QUrl(QStringLiteral("chrome://qt?example=Quick Nano Browser"));
 }
 
 int main(int argc, char **argv)
 {
     QCoreApplication::setApplicationName("Quick Nano Browser");
     QCoreApplication::setOrganizationName("QtProject");
-
-    QtWebEngineQuick::initialize();
 
     QGuiApplication app(argc, argv);
     QLoggingCategory::setFilterRules(QStringLiteral("qt.webenginecontext.debug=true"));
@@ -41,11 +39,7 @@ int main(int argc, char **argv)
     parser.process(app);
 
     QQmlApplicationEngine appEngine;
+    appEngine.setInitialProperties({ { "startupUrl", startupUrl(parser) } });
     appEngine.loadFromModule("BrowserUtils", "ApplicationRoot");
-
-    const QUrl url = startupUrl(parser);
-    QMetaObject::invokeMethod(appEngine.rootObjects().constFirst(),
-                              "load", Q_ARG(QVariant, url));
-
     return app.exec();
 }

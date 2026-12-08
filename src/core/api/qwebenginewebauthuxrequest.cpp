@@ -6,6 +6,8 @@
 #include "qwebenginewebauthuxrequest_p.h"
 #include "authenticator_request_dialog_controller.h"
 
+#include <QTimer>
+
 /*!
     \qmltype WebEngineWebAuthUxRequest
     \nativetype QWebEngineWebAuthUxRequest
@@ -17,7 +19,7 @@
     \l WebEngineView::webAuthUxRequested() signal.
 
     For more information about how to handle web engine authenticator requests, see the
-    \l{WebEngine Quick Nano Browser}{Nano Browser}.
+    \l{WebEngineView in Qt Quick} example.
 */
 
 /*!
@@ -49,7 +51,7 @@
     accordingly.
 
     For more information about how to handle web engine authenticator requests, see the
-     \l{WebEngine Widgets Simple Browser Example}{Simple Browser}.
+    \l{QWebEngineView in QtWidgets} example.
 */
 
 /*!
@@ -164,6 +166,9 @@
     \value RequestFailed WebAuth request failed. Display error details.
     \value Cancelled  WebAuth request is cancelled. Close the WebAuth dialog.
     \value Completed WebAuth request is completed. Close the WebAuth dialog.
+    \value [since 6.140] Discovery Authentication is requested. No devices are available, but once one is
+           visible, for example by inserting a physical passkey device, authentication will
+           continue.
 */
 
 /*!
@@ -251,7 +256,8 @@ QWebEngineWebAuthUxRequest::QWebEngineWebAuthUxRequest(QWebEngineWebAuthUxReques
             [this](WebAuthUxState currentState) {
                 Q_D(QWebEngineWebAuthUxRequest);
                 d->m_currentState = currentState;
-                Q_EMIT stateChanged(d->m_currentState);
+                QTimer::singleShot(0, this,
+                                   [this, currentState]() { Q_EMIT stateChanged(currentState); });
             });
 }
 
@@ -340,13 +346,16 @@ QWebEngineWebAuthPinRequest QWebEngineWebAuthUxRequest::pinRequest() const
            Close the WebAuth dialog.
     \value WebEngineWebAuthUxRequest.WebAuthUxState.Completed WebAuth request is completed.
            Close the WebAuth dialog.
+    \value [since 6.140] WebEngineWebAuthUxRequest.WebAuthUxState.Discovery Authentication is requested.
+           No devices are available, but once one is visible, for example by inserting a physical passkey
+           device, authentication will continue.
 */
 /*!
     \property QWebEngineWebAuthUxRequest::state
     \brief The WebAuth request's current UX state.
 
     \l stateChanged() is emitted when the current state changes.
-    Update the WebAuth dialog in reponse to the changes in state.
+    Update the WebAuth dialog in response to the changes in state.
 */
 QWebEngineWebAuthUxRequest::WebAuthUxState QWebEngineWebAuthUxRequest::state() const
 {

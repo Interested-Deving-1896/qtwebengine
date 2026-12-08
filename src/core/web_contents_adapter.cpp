@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 // Copyright 2013 The Chromium Authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be
@@ -16,6 +17,7 @@
 #include "find_text_helper.h"
 #include "media_capture_devices_dispatcher.h"
 #include "pdf_util_qt.h"
+#include "permission_manager_qt.h"
 #include "profile_adapter.h"
 #include "profile_qt.h"
 #include "qwebengineloadinginfo.h"
@@ -183,7 +185,7 @@ static void callbackOnEvaluateJS(WebContentsAdapter *adapter, quint64 requestId,
 
 #if QT_CONFIG(webengine_printing_and_pdf)
 static void callbackOnPrintingFinished(WebContentsAdapter *adapter, quint64 requestId,
-                                       QSharedPointer<QByteArray> result)
+                                       std::shared_ptr<QByteArray> result)
 {
     adapter->didPrintPage(requestId, result);
 }
@@ -506,7 +508,7 @@ void WebContentsAdapter::initialize(content::SiteInstance *site)
     Q_ASSERT(rvh);
     if (!m_webContents->GetPrimaryMainFrame()->IsRenderFrameLive())
         static_cast<content::WebContentsImpl*>(m_webContents.get())->CreateRenderViewForRenderManager(
-                rvh, std::nullopt, nullptr);
+                rvh, std::nullopt, nullptr, std::nullopt);
 
     m_webContentsDelegate->RenderViewHostChanged(nullptr, rvh);
 
@@ -515,6 +517,12 @@ void WebContentsAdapter::initialize(content::SiteInstance *site)
         ui::NativeTheme::GetInstanceForWeb()->set_preferred_color_scheme(toWeb(colorScheme));
     });
     ui::NativeTheme::GetInstanceForWeb()->set_preferred_color_scheme(toWeb(QGuiApplication::styleHints()->colorScheme()));
+
+    {
+        // Initialize the UI native theme in a scope where we allow blocking. Fixes crashes on Windows
+        base::ScopedAllowBlocking allowBlock;
+        ui::NativeTheme::GetInstanceForNativeUi();
+    }
 
     m_adapterClient->initializationFinished();
 }
@@ -1062,11 +1070,14 @@ content::RenderFrameHost *WebContentsAdapter::renderFrameHostFromFrameId(quint64
 }
 
 void WebContentsAdapter::runJavaScript(const QString &javaScript, quint32 worldId, quint64 frameId,
-                                       const std::function<void(const QVariant &)> &callback)
+                                       QtPrivate::SlotObjUniquePtr callback)
 {
     auto exit = [&] {
-        if (callback)
-            callback(QVariant());
+        if (callback) {
+            QVariant var;
+            void *argv[] = { nullptr, &var };
+            callback->call(nullptr, argv);
+        }
     };
 
     if (!isInitialized())
@@ -1082,7 +1093,7 @@ void WebContentsAdapter::runJavaScript(const QString &javaScript, quint32 worldI
     content::RenderFrameHost::JavaScriptResultCallback internalCallback = base::NullCallback();
     if (callback) {
         internalCallback = base::BindOnce(&callbackOnEvaluateJS, this, m_nextRequestId);
-        m_javaScriptCallbacks.insert(m_nextRequestId, callback);
+        m_javaScriptCallbacks.insert_or_assign(m_nextRequestId, std::move(callback));
         ++m_nextRequestId;
     }
     if (worldId == 0)
@@ -1095,16 +1106,21 @@ void WebContentsAdapter::runJavaScript(const QString &javaScript, quint32 worldI
 void WebContentsAdapter::didRunJavaScript(quint64 requestId, const base::Value &result)
 {
     Q_ASSERT(requestId);
-    auto callback = m_javaScriptCallbacks.take(requestId);
-    Q_ASSERT(callback);
-    callback(fromJSValue(&result));
+    auto callbackNode = m_javaScriptCallbacks.extract(requestId);
+    Q_ASSERT(callbackNode);
+    Q_ASSERT(callbackNode.mapped());
+    QVariant qresult = fromJSValue(&result);
+    void *args[] = { nullptr, &qresult };
+    callbackNode.mapped()->call(nullptr, args);
 }
 
 // Called when QWebEnginePage is deleted
 void WebContentsAdapter::clearJavaScriptCallbacks()
 {
-    for (auto varFun : std::as_const(m_javaScriptCallbacks))
-        varFun(QVariant());
+    QVariant var;
+    void *argv[] = { nullptr, &var };
+    for (const auto &[_, callback] : std::as_const(m_javaScriptCallbacks))
+        callback->call(nullptr, argv);
     m_javaScriptCallbacks.clear();
 }
 
@@ -1370,7 +1386,7 @@ void WebContentsAdapter::printToPDF(const QPageLayout &pageLayout, const QPageRa
 }
 
 void WebContentsAdapter::printToPDFCallbackResult(
-        std::function<void(QSharedPointer<QByteArray>)> &&callback, const QPageLayout &pageLayout,
+        QtPrivate::SlotObjUniquePtr callback, const QPageLayout &pageLayout,
         const QPageRanges &pageRanges, bool colorMode, quint64 frameId)
 {
 #if QT_CONFIG(webengine_printing_and_pdf)
@@ -1391,14 +1407,14 @@ void WebContentsAdapter::printToPDFCallbackResult(
 #endif // QT_CONFIG(webengine_printing_and_pdf)
 }
 
-void WebContentsAdapter::didPrintPage(quint64 requestId, QSharedPointer<QByteArray> result)
+void WebContentsAdapter::didPrintPage(quint64 requestId, std::shared_ptr<QByteArray> result)
 {
     Q_ASSERT(requestId);
-    auto mapIt = m_printCallbacks.find(requestId);
-    Q_ASSERT(mapIt != m_printCallbacks.end());
-    Q_ASSERT(mapIt->second);
-    mapIt->second(std::move(result));
-    m_printCallbacks.erase(mapIt);
+    auto callbackNode = m_printCallbacks.extract(requestId);
+    Q_ASSERT(callbackNode);
+    Q_ASSERT(callbackNode.mapped());
+    void *args[] = { nullptr, &result };
+    callbackNode.mapped()->call(nullptr, args);
 }
 
 QPointF WebContentsAdapter::lastScrollOffset() const
@@ -1417,17 +1433,18 @@ QSizeF WebContentsAdapter::lastContentsSize() const
     return QSizeF();
 }
 
-void WebContentsAdapter::setPermission(const QUrl &origin, QWebEnginePermission::PermissionType permissionType, QWebEnginePermission::State state)
+void WebContentsAdapter::setPermission(
+        const QUrl &origin,
+        QWebEnginePermission::PermissionType permissionType,
+        QWebEnginePermission::State state,
+        int childId, const std::string &serializedToken)
 {
+    auto *manager = static_cast<PermissionManagerQt*>(m_profileAdapter->profile()->GetPermissionControllerDelegate());
+
     if (QWebEnginePermission::isPersistent(permissionType)) {
         // Do not check for initialization in this path so permissions can be set before first navigation
         Q_ASSERT(m_profileAdapter);
-        if (!isInitialized()) {
-            m_profileAdapter->setPermission(origin, permissionType, state);
-        } else {
-            m_profileAdapter->setPermission(origin, permissionType, state, m_webContents.get()->GetPrimaryMainFrame());
-        }
-
+        manager->setPermission(origin, permissionType, state, childId, serializedToken);
         return;
     }
 
@@ -1440,115 +1457,87 @@ void WebContentsAdapter::setPermission(const QUrl &origin, QWebEnginePermission:
             // Do nothing
             break;
         case QWebEnginePermission::State::Denied:
-            grantMouseLockPermission(origin, false);
+            grantMouseLockPermission(origin, childId, serializedToken, false);
             break;
         case QWebEnginePermission::State::Granted:
-            grantMouseLockPermission(origin, true);
+            grantMouseLockPermission(origin, childId, serializedToken, true);
             break;
         }
 
         return;
     }
 
-    const WebContentsAdapterClient::MediaRequestFlags audioVideoCaptureFlags(
-        WebContentsAdapterClient::MediaVideoCapture |
-        WebContentsAdapterClient::MediaAudioCapture);
-    const WebContentsAdapterClient::MediaRequestFlags desktopAudioVideoCaptureFlags(
-        WebContentsAdapterClient::MediaDesktopVideoCapture |
-        WebContentsAdapterClient::MediaDesktopAudioCapture);
+    // If we reach this, we must be handling media access permissions
+    manager->setPermission(origin, permissionType, state, childId, serializedToken);
 
-    switch (state) {
-    case QWebEnginePermission::State::Invalid:
-    case QWebEnginePermission::State::Ask:
-        // Do nothing
-        return;
-    case QWebEnginePermission::State::Denied:
-        // Deny all media access
-        grantMediaAccessPermission(origin, WebContentsAdapterClient::MediaNone);
-        return;
-    case QWebEnginePermission::State::Granted:
-        // Enable only the requested capture type
-        break;
+    WebContentsAdapterClient::MediaRequestFlags flags = WebContentsAdapterClient::MediaNone;
+    if (state == QWebEnginePermission::State::Granted) {
+        switch (permissionType) {
+        case QWebEnginePermission::PermissionType::MediaAudioCapture:
+            flags.setFlag(WebContentsAdapterClient::MediaAudioCapture);
+            break;
+        case QWebEnginePermission::PermissionType::MediaVideoCapture:
+            flags.setFlag(WebContentsAdapterClient::MediaVideoCapture);
+            break;
+        case QWebEnginePermission::PermissionType::MediaAudioVideoCapture:
+            flags.setFlag(WebContentsAdapterClient::MediaAudioCapture);
+            flags.setFlag(WebContentsAdapterClient::MediaVideoCapture);
+            break;
+        case QWebEnginePermission::PermissionType::DesktopVideoCapture:
+            flags.setFlag(WebContentsAdapterClient::MediaDesktopVideoCapture);
+            break;
+        case QWebEnginePermission::PermissionType::DesktopAudioVideoCapture:
+            flags.setFlag(WebContentsAdapterClient::MediaDesktopAudioCapture);
+            flags.setFlag(WebContentsAdapterClient::MediaDesktopVideoCapture);
+            break;
+        default:
+            break;
+        }
     }
 
-    switch (permissionType) {
-    case QWebEnginePermission::PermissionType::MediaAudioVideoCapture:
-        grantMediaAccessPermission(origin, audioVideoCaptureFlags);
-        break;
-    case QWebEnginePermission::PermissionType::MediaAudioCapture:
-        grantMediaAccessPermission(origin, WebContentsAdapterClient::MediaAudioCapture);
-        break;
-    case QWebEnginePermission::PermissionType::MediaVideoCapture:
-        grantMediaAccessPermission(origin, WebContentsAdapterClient::MediaVideoCapture);
-        break;
-    case QWebEnginePermission::PermissionType::DesktopAudioVideoCapture:
-        grantMediaAccessPermission(origin, desktopAudioVideoCaptureFlags);
-        break;
-    case QWebEnginePermission::PermissionType::DesktopVideoCapture:
-        grantMediaAccessPermission(origin, WebContentsAdapterClient::MediaDesktopVideoCapture);
-        break;
-    default:
-        Q_UNREACHABLE();
-        break;
-    }
-}
-
-QWebEnginePermission::State WebContentsAdapter::getPermissionState(const QUrl &origin, QWebEnginePermission::PermissionType permissionType)
-{
-    return m_profileAdapter->getPermissionState(origin, permissionType, m_webContents.get()->GetPrimaryMainFrame());
-}
-
-void WebContentsAdapter::grantMediaAccessPermission(const QUrl &origin, WebContentsAdapterClient::MediaRequestFlags flags)
-{
-    CHECK_INITIALIZED();
-    // Let the permission manager remember the reply.
-    if (flags & WebContentsAdapterClient::MediaAudioCapture)
-        m_profileAdapter->setPermission(origin,
-            QWebEnginePermission::PermissionType::MediaAudioCapture,
-            QWebEnginePermission::State::Granted,
-            m_webContents.get()->GetPrimaryMainFrame());
-    if (flags & WebContentsAdapterClient::MediaVideoCapture)
-        m_profileAdapter->setPermission(origin,
-            QWebEnginePermission::PermissionType::MediaVideoCapture,
-            QWebEnginePermission::State::Granted,
-            m_webContents.get()->GetPrimaryMainFrame());
     MediaCaptureDevicesDispatcher::GetInstance()->handleMediaAccessPermissionResponse(m_webContents.get(), origin, flags);
 }
 
-void WebContentsAdapter::grantMouseLockPermission(const QUrl &securityOrigin, bool granted)
+void WebContentsAdapter::grantMouseLockPermission(const QUrl &securityOrigin, int childId,
+                                                  const std::string &serializedToken, bool granted)
 {
     CHECK_INITIALIZED();
-    if (securityOrigin != toQt(m_webContents->GetLastCommittedURL().DeprecatedGetOriginAsURL()))
-        return;
 
-    if (granted) {
-        if (RenderWidgetHostViewQt *rwhv = static_cast<RenderWidgetHostViewQt *>(m_webContents->GetRenderWidgetHostView())) {
-            rwhv->Focus();
-            if (!rwhv->HasFocus()) {
-                // We tried to activate our RWHVQtDelegate, but we failed. This probably means that
-                // the permission was granted from a modal dialog and the windowing system is not ready
-                // to set focus on the originating view. Since pointer lock strongly requires it, we just
-                // wait until the next FocusIn event.
-                m_pendingMouseLockPermissions.insert(securityOrigin, granted);
-                return;
-            }
-        } else
-            granted = false;
+    bool focused = false;
+    if (RenderWidgetHostViewQt *rwhv = static_cast<RenderWidgetHostViewQt *>(m_webContents->GetRenderWidgetHostView())) {
+        rwhv->Focus();
+        if (rwhv->HasFocus()) {
+            focused = true;
+        }
+    } else {
+        granted = false;
     }
 
-    m_webContents->GotResponseToPointerLockRequest(granted ? blink::mojom::PointerLockResult::kSuccess
-                                                           : blink::mojom::PointerLockResult::kPermissionDenied);
+    m_pendingMouseLockPermissions.enqueue({ securityOrigin, granted, childId, serializedToken });
+
+    if (focused) {
+        handlePendingMouseLockPermission();
+    }
 }
 
 void WebContentsAdapter::handlePendingMouseLockPermission()
 {
     CHECK_INITIALIZED();
-    auto it = m_pendingMouseLockPermissions.find(toQt(m_webContents->GetLastCommittedURL().DeprecatedGetOriginAsURL()));
-    if (it != m_pendingMouseLockPermissions.end()) {
-        m_webContents->GotResponseToPointerLockRequest(it.value() ? blink::mojom::PointerLockResult::kSuccess
-                                                                  : blink::mojom::PointerLockResult::kPermissionDenied);
-        m_pendingMouseLockPermissions.erase(it);
-    }
+    if (!m_pendingMouseLockPermissions.size())
+        return;
+
+    auto pending = m_pendingMouseLockPermissions.dequeue();
+
+    // Simply set the permission in the manager. The callback from WebContentsDelegateQt::RequestPointerLock()
+    // will ensure WebContents receives the response
+    auto *manager = static_cast<PermissionManagerQt*>(m_profileAdapter->profile()->GetPermissionControllerDelegate());
+    manager->setPermission(
+        get<0>(pending),  // origin
+        QWebEnginePermission::PermissionType::MouseLock,
+        get<1>(pending)   // granted
+            ? QWebEnginePermission::State::Granted : QWebEnginePermission::State::Denied,
+        get<2>(pending),  // childId
+        get<3>(pending)); // serializedToken
 }
 
 void WebContentsAdapter::setBackgroundColor(const QColor &color)
@@ -1619,10 +1608,17 @@ static QMimeData *mimeDataFromDropData(const content::DropData &dropData)
         mimeData->setText(toQt(*dropData.text));
     if (dropData.html.has_value())
         mimeData->setHtml(toQt(*dropData.html));
-    if (dropData.url.is_valid()) {
-        mimeData->setUrls(QList<QUrl>() << toQt(dropData.url));
-        mimeData->setText(toQt(dropData.url_title));
+    if (dropData.url_infos.size()) {
+        QList<QUrl> urls(dropData.url_infos.size());
+        qsizetype i = 0;
+        for (const auto &url_info : dropData.url_infos)
+            urls[i++] = toQt(url_info.url);
+        mimeData->setUrls(urls);
+        // Qt can not have a url title per url.
+        if (!dropData.text.has_value())
+            mimeData->setText(toQt(dropData.url_infos[0].title));
     }
+    // maybe handle std::vector<FileSystemFileInfo> file_system_files?
     if (!dropData.custom_data.empty()) {
         base::Pickle pickle;
         ui::WriteCustomDataToPickle(dropData.custom_data, &pickle);
@@ -1657,7 +1653,7 @@ void WebContentsAdapter::startDragging(QObject *dragSource, const content::DropD
     // Clear certain fields of the drop data to not run into DCHECKs
     // of DropDataToWebDragData in render_view_impl.cc.
     m_currentDropData.reset(new content::DropData(dropData));
-    m_currentDropData->download_metadata.clear();
+    m_currentDropData->download_metadata.reset();
     m_currentDropData->file_contents.clear();
     m_currentDropData->file_contents_content_disposition.clear();
 
@@ -1749,10 +1745,13 @@ static void fillDropDataFromMimeData(content::DropData *dropData, const QMimeDat
     }
     if (!dropData->filenames.empty())
         return;
-    if (!urls.empty()) {
-        dropData->url = toGurl(urls.first());
+    if (!urls.isEmpty()) {
+        std::u16string url_title;
         if (mimeData->hasText())
-            dropData->url_title = toString16(mimeData->text());
+            url_title = toString16(mimeData->text());
+        for (const QUrl &url : urls) {
+            dropData->url_infos.push_back({ toGurl(url), url_title });
+        }
     }
     if (mimeData->hasHtml())
         dropData->html = toOptionalString16(mimeData->html());
@@ -2294,7 +2293,7 @@ void WebContentsAdapter::undiscard()
     Q_ASSERT(rvh);
     if (!m_webContents->GetPrimaryMainFrame()->IsRenderFrameLive())
         static_cast<content::WebContentsImpl *>(m_webContents.get())
-                ->CreateRenderViewForRenderManager(rvh, std::nullopt, nullptr);
+                ->CreateRenderViewForRenderManager(rvh, std::nullopt, nullptr, std::nullopt);
     m_webContentsDelegate->RenderViewHostChanged(nullptr, rvh);
     m_adapterClient->initializationFinished();
     m_adapterClient->selectionChanged();

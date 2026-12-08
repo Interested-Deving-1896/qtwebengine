@@ -10,7 +10,7 @@ endif()
 
 set(INSTALL_EXAMPLEDIR "${INSTALL_EXAMPLESDIR}/pdf/multipage")
 
-find_package(Qt6 REQUIRED COMPONENTS Gui Qml OPTIONAL_COMPONENTS Svg)
+find_package(Qt6 REQUIRED COMPONENTS Gui Qml PdfQuick OPTIONAL_COMPONENTS Svg)
 if(NOT TARGET Qt::Svg)
     message(WARNING "QtSvg is required as runtime dependency for qtpdfquick examples.")
 endif()
@@ -24,12 +24,11 @@ qt_add_executable(multipage
 )
 
 qt_add_qml_module(multipage
-    URI MultiPage
+    URI MultiPageModule
     QML_FILES
         Viewer.qml
     RESOURCES
         resources/document-open.svg
-        resources/edit-clear.svg
         resources/edit-copy.svg
         resources/edit-select-all.svg
         resources/go-down-search.svg
@@ -66,6 +65,7 @@ set_target_properties(multipage PROPERTIES
 target_link_libraries(multipage PUBLIC
     Qt::Gui
     Qt::Qml
+    Qt::PdfQuick
 )
 
 install(TARGETS multipage

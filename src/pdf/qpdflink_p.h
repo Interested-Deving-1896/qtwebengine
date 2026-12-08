@@ -27,14 +27,17 @@ class QPdfLinkPrivate : public QSharedData
 {
 public:
     QPdfLinkPrivate() = default;
-    QPdfLinkPrivate(int page, QPointF location, qreal zoom)
+    QPdfLinkPrivate(int page, QPointF location, qreal zoom, const QString &name = QString())
         : page(page),
           location(location),
-          zoom(zoom) { }
-    QPdfLinkPrivate(int page, QList<QRectF> rects, QString contextBefore, QString contextAfter)
+          zoom(zoom),
+          name(name) { }
+    QPdfLinkPrivate(int page, QList<QRectF> rects, QString text,
+                    QString contextBefore, QString contextAfter)
         : page(page),
           location(rects.first().topLeft()),
           zoom(0),
+          text{std::move(text)},
           contextBefore{std::move(contextBefore)},
           contextAfter{std::move(contextAfter)},
           rects{std::move(rects)} {}
@@ -42,6 +45,8 @@ public:
     int page = -1;
     QPointF location;
     qreal zoom = 1;
+    QString text; // exact text found here
+    QString name;
     QString contextBefore;
     QString contextAfter;
     QUrl url;

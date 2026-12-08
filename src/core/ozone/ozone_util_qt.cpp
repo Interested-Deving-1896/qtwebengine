@@ -7,6 +7,11 @@
 #include <QtGui/qguiapplication.h>
 #include <qpa/qplatformnativeinterface.h>
 
+#include <drm_fourcc.h>
+#include <iomanip>
+#include <sstream>
+#include <xf86drm.h>
+
 #if QT_CONFIG(opengl)
 #include <QtGui/qopenglcontext.h>
 #endif
@@ -27,8 +32,6 @@ void *getXDisplay()
 
 QOpenGLContext *getQOpenGLContext()
 {
-    static QOpenGLContext *tmpGLContext = nullptr;
-
 #if QT_CONFIG(opengl)
     if (auto *shareContext = QOpenGLContext::globalShareContext())
         return shareContext;
@@ -36,45 +39,89 @@ QOpenGLContext *getQOpenGLContext()
     if (auto *currentContext = QOpenGLContext::currentContext())
         return currentContext;
 
-    if (!tmpGLContext) {
-        tmpGLContext = new QOpenGLContext();
+    static QOpenGLContext *tmpGLContext = []() {
+        auto tmpGLContext = new QOpenGLContext();
         tmpGLContext->create();
-        QObject::connect(qGuiApp, &QGuiApplication::aboutToQuit, []() { delete tmpGLContext; });
-    }
-#endif
+        QObject::connect(qGuiApp, &QGuiApplication::aboutToQuit, [=]() { delete tmpGLContext; });
+        return tmpGLContext;
+    }();
 
     return tmpGLContext;
+#else
+    return nullptr;
+#endif
 }
 
 bool usingGLX()
 {
-    static std::optional<bool> result;
-
 #if QT_CONFIG(opengl) && QT_CONFIG(xcb_glx_plugin)
-    if (result.has_value())
-        return result.value();
+    static bool result = []() {
+        QOpenGLContext *context = getQOpenGLContext();
+        return context->nativeInterface<QNativeInterface::QGLXContext>() != nullptr;
+    }();
 
-    QOpenGLContext *context = getQOpenGLContext();
-    result = (context->nativeInterface<QNativeInterface::QGLXContext>() != nullptr);
+    return result;
+#else
+    return false;
 #endif
-
-    return result.value_or(false);
 }
 
 bool usingEGL()
 {
-    static std::optional<bool> result;
-
 #if QT_CONFIG(opengl) && QT_CONFIG(egl)
-    if (result.has_value())
-        return result.value();
+    static bool result = []() {
+        QOpenGLContext *context = getQOpenGLContext();
+        return context->nativeInterface<QNativeInterface::QEGLContext>() != nullptr;
+    }();
 
-    QOpenGLContext *context = getQOpenGLContext();
-    result = (context->nativeInterface<QNativeInterface::QEGLContext>() != nullptr);
+    return result;
+#else
+    return false;
 #endif
-
-    return result.value_or(false);
 }
+
+std::string drmFormatModifierToString(const uint64_t modifier)
+{
+    if (modifier == DRM_FORMAT_MOD_LINEAR)
+        return "DRM_FORMAT_MOD_LINEAR";
+
+    if (modifier == DRM_FORMAT_MOD_INVALID)
+        return "DRM_FORMAT_MOD_INVALID";
+
+    // Vendor
+    std::stringstream ss;
+    if (char *vendorName = drmGetFormatModifierVendor(modifier)) {
+        ss << "[" << vendorName << "]";
+        free(vendorName);
+    }
+
+    // Modifier Code
+    if (char *modifierName = drmGetFormatModifierName(modifier)) {
+        // Unknown Vendor
+        if (ss.tellp() <= 0) {
+            uint8_t vendor = fourcc_mod_get_vendor(modifier);
+            ss << "[0x" << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(vendor)
+               << "]";
+        }
+
+        // Delimiter
+        ss << " ";
+
+        // Modifier Name
+        ss << modifierName;
+        free(modifierName);
+    } else {
+        // Delimiter
+        if (ss.tellp() > 0)
+            ss << " ";
+
+        // Raw Modifier
+        ss << "0x" << std::hex << std::setfill('0') << std::setw(16) << modifier;
+    }
+
+    return ss.str();
+}
+
 } // namespace OzoneUtilQt
 
 QT_END_NAMESPACE

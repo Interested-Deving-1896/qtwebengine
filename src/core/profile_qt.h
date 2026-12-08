@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #ifndef PROFILE_QT_H
 #define PROFILE_QT_H
@@ -30,7 +31,7 @@ public:
     base::FilePath GetCachePath() const;
 
     // BrowserContext implementation:
-    base::FilePath GetPath() override;
+    base::FilePath GetPath() const override;
     bool IsOffTheRecord() override;
 
     content::DownloadManagerDelegate *GetDownloadManagerDelegate() override;
@@ -77,6 +78,11 @@ public:
 #if QT_CONFIG(webengine_extensions)
     ExtensionManager *extensionManager();
 #endif
+
+    void requestCryptoModulePassword(const std::string &module_name,
+                                     bool retry,
+                                     const std::string &hostname,
+                                     base::OnceCallback<void(const std::string &)> callback);
 
 private:
     std::unique_ptr<BrowsingDataRemoverDelegateQt> m_removerDelegate;

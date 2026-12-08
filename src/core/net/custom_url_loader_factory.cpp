@@ -4,6 +4,7 @@
 
 #include "custom_url_loader_factory.h"
 
+#include "base/containers/contains.h"
 #include "base/strings/stringprintf.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -106,7 +107,7 @@ private:
         m_firstBytePosition = 0;
         m_device = nullptr;
         m_error = 0;
-        QWebEngineUrlScheme scheme = QWebEngineUrlScheme::schemeByName(QByteArray::fromStdString(request.url.scheme()));
+        QWebEngineUrlScheme scheme = QWebEngineUrlScheme::schemeByName(QByteArrayView(request.url.scheme()).toByteArray());
         m_corsEnabled = scheme.flags().testFlag(QWebEngineUrlScheme::CorsEnabled);
         m_isLocal = scheme.flags().testFlag(QWebEngineUrlScheme::LocalScheme);
     }
@@ -289,7 +290,7 @@ private:
                         m_request.method, m_request.url,
                         m_request.site_for_cookies,
                         first_party_url_policy, m_request.referrer_policy,
-                        m_request.referrer.spec(), net::HTTP_SEE_OTHER,
+                        m_request.referrer.spec(), m_request.request_initiator, net::HTTP_SEE_OTHER,
                         m_redirect, std::nullopt, false /*insecure_scheme_was_upgraded*/);
             m_client->OnReceiveRedirect(redirectInfo, std::move(m_head));
             m_head = nullptr;

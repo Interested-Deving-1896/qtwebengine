@@ -1,5 +1,6 @@
 // Copyright (C) 2023 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "authenticator_request_dialog_controller.h"
 #include "authenticator_request_dialog_controller_p.h"
@@ -38,8 +39,7 @@ AuthenticatorRequestDialogControllerPrivate::AuthenticatorRequestDialogControlle
 AuthenticatorRequestDialogControllerPrivate::~AuthenticatorRequestDialogControllerPrivate()
 {
     if (m_request) {
-        delete m_request;
-        m_request = nullptr;
+        m_request->deleteLater();
     }
 }
 
@@ -188,6 +188,8 @@ void AuthenticatorRequestDialogControllerPrivate::startRequest()
     if (m_pendingState) {
         setCurrentState(*m_pendingState);
         m_pendingState.reset();
+    } else {
+        setCurrentState(WebAuthUxState::Discovery);
     }
 }
 

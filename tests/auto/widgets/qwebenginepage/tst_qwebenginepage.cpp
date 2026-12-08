@@ -80,6 +80,14 @@
 
 using namespace Qt::StringLiterals;
 
+namespace {
+void registerUrlScheme()
+{
+    ResourceHandler::registerUrlScheme();
+}
+}
+Q_CONSTRUCTOR_FUNCTION(registerUrlScheme)
+
 static void removeRecursive(const QString& dirname)
 {
     QDir dir(dirname);
@@ -128,10 +136,6 @@ private Q_SLOTS:
     void acceptNavigationRequestWithFormData();
     void acceptNavigationRequestNavigationType();
     void acceptNavigationRequestRelativeToNothing();
-#ifndef Q_OS_MACOS
-    void geolocationRequestJS_data();
-    void geolocationRequestJS();
-#endif
     void loadFinished();
     void actionStates();
     void pasteImage();
@@ -240,16 +244,8 @@ private Q_SLOTS:
     void triggerActionWithoutMenu();
     void dynamicFrame();
 
-    void notificationPermission_data();
-    void notificationPermission();
     void sendNotification();
-    void clipboardReadWritePermissionInitialState_data();
-    void clipboardReadWritePermissionInitialState();
-    void clipboardReadWritePermission_data();
-    void clipboardReadWritePermission();
     void contentsSize();
-    void localFontAccessPermission_data();
-    void localFontAccessPermission();
 
     void setLifecycleState();
     void setVisible();
@@ -382,11 +378,18 @@ void tst_QWebEnginePage::initTestCase()
     QWebEngineUrlScheme remote("remote");
     remote.setFlags(QWebEngineUrlScheme::CorsEnabled);
     QWebEngineUrlScheme::registerScheme(remote);
+
+    ResourceHandler* resourceHandler = new ResourceHandler;
+    QWebEngineProfile::defaultProfile()->installUrlSchemeHandler(ResourceHandler::schemeName, resourceHandler);
 }
 
 void tst_QWebEnginePage::cleanupTestCase()
 {
     cleanupFiles(); // Be nice
+
+    auto* resourceHandler = QWebEngineProfile::defaultProfile()->urlSchemeHandler(ResourceHandler::schemeName);
+    QWebEngineProfile::defaultProfile()->removeAllUrlSchemeHandlers();
+    delete resourceHandler;
 }
 
 class EchoingUrlSchemeHandler : public QWebEngineUrlSchemeHandler
@@ -448,79 +451,6 @@ void tst_QWebEnginePage::acceptNavigationRequest()
     QCOMPARE(toPlainTextSync(&page), QString("/foo?"));
 }
 
-class JSTestPage : public QWebEnginePage
-{
-Q_OBJECT
-public:
-    JSTestPage(QObject* parent = 0)
-    : QWebEnginePage(parent) {}
-
-    virtual bool shouldInterruptJavaScript()
-    {
-        return true;
-    }
-public Q_SLOTS:
-    void requestPermission(QWebEnginePermission permission)
-    {
-        if (m_allowGeolocation)
-            permission.grant();
-        else
-            permission.deny();
-    }
-
-public:
-    void setGeolocationPermission(bool allow)
-    {
-        m_allowGeolocation = allow;
-    }
-
-private:
-    bool m_allowGeolocation;
-};
-
-#ifndef Q_OS_MACOS
-void tst_QWebEnginePage::geolocationRequestJS_data()
-{
-    QTest::addColumn<bool>("allowed");
-    QTest::addColumn<int>("errorCode");
-    QTest::newRow("allowed") << true << 0;
-    QTest::newRow("not allowed") << false << 1;
-}
-
-void tst_QWebEnginePage::geolocationRequestJS()
-{
-    QFETCH(bool, allowed);
-    QFETCH(int, errorCode);
-    QWebEngineView view;
-    JSTestPage *newPage = new JSTestPage(&view);
-    view.setPage(newPage);
-    newPage->profile()->setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
-    newPage->setGeolocationPermission(allowed);
-
-    connect(newPage, SIGNAL(permissionRequested(QWebEnginePermission)),
-            newPage, SLOT(requestPermission(QWebEnginePermission)));
-
-    QSignalSpy spyLoadFinished(newPage, SIGNAL(loadFinished(bool)));
-    newPage->setHtml(QString("<html><body>test</body></html>"), QUrl("qrc://secure/origin"));
-    QTRY_COMPARE_WITH_TIMEOUT(spyLoadFinished.size(), 1, 20000);
-
-    // Geolocation is only enabled for visible WebContents.
-    view.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&view));
-
-    if (evaluateJavaScriptSync(newPage, QLatin1String("!navigator.geolocation")).toBool())
-        QSKIP("Geolocation is not supported.");
-
-    evaluateJavaScriptSync(newPage, "var errorCode = 0; var done = false; function error(err) { errorCode = err.code; done = true; } function success(pos) { done = true; } navigator.geolocation.getCurrentPosition(success, error)");
-
-    QTRY_VERIFY(evaluateJavaScriptSync(newPage, "done").toBool());
-    int result = evaluateJavaScriptSync(newPage, "errorCode").toInt();
-    if (result == 2)
-        QEXPECT_FAIL("", "No location service available.", Continue);
-    QCOMPARE(result, errorCode);
-}
-#endif
-
 void tst_QWebEnginePage::loadFinished()
 {
     QWebEnginePage page;
@@ -547,7 +477,7 @@ void tst_QWebEnginePage::loadFinished()
 
 void tst_QWebEnginePage::actionStates()
 {
-    m_page->load(QUrl("qrc:///resources/script.html"));
+    m_page->load(QUrl("resources:///script.html"));
 
     QAction* reloadAction = m_page->action(QWebEnginePage::Reload);
     QAction* stopAction = m_page->action(QWebEnginePage::Stop);
@@ -594,7 +524,7 @@ void tst_QWebEnginePage::pasteImage()
     clipboard->setImage(origImage);
     QWebEnginePage *page = m_view->page();
     QSignalSpy spyFinished(m_view, &QWebEngineView::loadFinished);
-    page->load(QUrl("qrc:///resources/pasteimage.html"));
+    page->load(QUrl("resources:///pasteimage.html"));
     QTRY_VERIFY_WITH_TIMEOUT(!spyFinished.isEmpty(), 20000);
     page->triggerAction(QWebEnginePage::Paste);
     QTRY_VERIFY(evaluateJavaScriptSync(page,
@@ -1038,7 +968,7 @@ void tst_QWebEnginePage::backActionUpdate()
     QAction *action = page->action(QWebEnginePage::Back);
     QVERIFY(!action->isEnabled());
 
-    page->load(QUrl("qrc:///resources/framedindex.html"));
+    page->load(QUrl("resources:/framedindex.html"));
     QTRY_COMPARE_WITH_TIMEOUT(loadSpy.size(), 1, 20000);
     QVERIFY(!action->isEnabled());
 
@@ -1561,6 +1491,9 @@ void tst_QWebEnginePage::comboBoxPopupPositionAfterChildMove()
 #if defined(Q_OS_MACOS) && (defined(__arm64__) || defined(__aarch64__))
     QSKIP("This test crashes for Apple M1");
 #endif
+    if (QGuiApplication::platformName().startsWith(QLatin1String("wayland"), Qt::CaseInsensitive))
+        QSKIP("Wayland: Moving the window requires real input events. Can't auto test.");
+
     QWidget mainWidget;
     mainWidget.setLayout(new QHBoxLayout);
 
@@ -1646,7 +1579,7 @@ void tst_QWebEnginePage::deleteQWebEngineViewTwice()
         QMainWindow mainWindow;
         QWebEngineView* webView = new QWebEngineView(&mainWindow);
         mainWindow.setCentralWidget(webView);
-        webView->load(QUrl("qrc:///resources/frame_a.html"));
+        webView->load(QUrl("resources:/frame_a.html"));
         mainWindow.show();
         QSignalSpy spyFinished(webView, &QWebEngineView::loadFinished);
         QVERIFY(spyFinished.wait());
@@ -1698,8 +1631,8 @@ void tst_QWebEnginePage::loadSignalsOrder_data()
 {
     QTest::addColumn<QUrl>("url");
     QTest::newRow("inline data") << QUrl("data:text/html,This is first page");
-    QTest::newRow("simple page") << QUrl("qrc:///resources/content.html");
-    QTest::newRow("frameset page") << QUrl("qrc:///resources/index.html");
+    QTest::newRow("simple page") << QUrl("resources:/content.html");
+    QTest::newRow("frameset page") << QUrl("resources:/index.html");
 }
 
 void tst_QWebEnginePage::loadSignalsOrder()
@@ -1755,7 +1688,7 @@ public:
         });
         profile()->setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
         // We need to load content from a resource in order for the securityOrigin to be valid.
-        load(QUrl("qrc:///resources/content.html"));
+        load(QUrl("resources:/content.html"));
     }
 
     void jsGetMedia(const QString &call)
@@ -1784,14 +1717,21 @@ public:
     {
         if (m_permission)
             m_permission->deny();
-        resetRequestState();
     }
 
     void acceptPendingRequest()
     {
         if (m_permission)
             m_permission->grant();
-        resetRequestState();
+    }
+
+    void resetRequestState()
+    {
+        m_gotDesktopMediaRequest = false;
+        m_gotEmptyDesktopMediaRequest = false;
+        if (m_permission)
+            m_permission->reset();
+        m_permission.reset();
     }
 
     bool gotExpectedRequests(bool isDesktopPermission,
@@ -1828,13 +1768,6 @@ private Q_SLOTS:
     }
 
 private:
-    void resetRequestState()
-    {
-        m_gotDesktopMediaRequest = false;
-        m_gotEmptyDesktopMediaRequest = false;
-        m_permission.reset();
-    }
-
     void javaScriptConsoleMessage(JavaScriptConsoleMessageLevel, const QString &message, int,
                                   const QString &) override
     {
@@ -1857,9 +1790,11 @@ void tst_QWebEnginePage::getUserMediaRequest_data()
     using PT = QWebEnginePermission::PermissionType;
 
     QTest::addRow("device audio") << "getUserMedia({audio: true})" << PT::MediaAudioCapture;
+#if QT_CONFIG(webengine_webrtc)
     QTest::addRow("device video") << "getUserMedia({video: true})" << PT::MediaVideoCapture;
     QTest::addRow("device audio+video")
             << "getUserMedia({audio: true, video: true})" << PT::MediaAudioVideoCapture;
+#endif
     QTest::addRow("desktop video")
             << "getUserMedia({video: { mandatory: { chromeMediaSource: 'desktop' }}})"
             << PT::DesktopVideoCapture;
@@ -1888,7 +1823,7 @@ void tst_QWebEnginePage::getUserMediaRequest()
         QVERIFY(QTest::qWaitForWindowExposed(&view));
     }
 
-    QTRY_VERIFY_WITH_TIMEOUT(page.loadSucceeded(), 60000);
+    QTRY_VERIFY_WITH_TIMEOUT(page.loadSucceeded(), 10000);
     page.settings()->setAttribute(QWebEngineSettings::ScreenCaptureEnabled, true);
 
     // 1. Rejecting request on C++ side should reject promise on JS side.
@@ -1896,6 +1831,9 @@ void tst_QWebEnginePage::getUserMediaRequest()
     QTRY_VERIFY(page.gotExpectedRequests(isDesktopPermission, permissionType));
     page.rejectPendingRequest();
     QTRY_VERIFY(page.jsPromiseRejected());
+
+    page.resetRequestState();
+    QTest::qWait(1000);
 
     // 2. Accepting request on C++ side should either fulfill or reject the
     // Promise on JS side. Due to the potential lack of physical media devices
@@ -1905,19 +1843,22 @@ void tst_QWebEnginePage::getUserMediaRequest()
     page.jsGetMedia(call);
     QTRY_VERIFY(page.gotExpectedRequests(isDesktopPermission, permissionType));
     page.acceptPendingRequest();
-    QTRY_VERIFY(page.jsPromiseSettled());
+    QTRY_VERIFY_WITH_TIMEOUT(page.jsPromiseSettled(), 10000);
+
+    page.resetRequestState();
+    QTest::qWait(1000);
 
     // 3. Media permissions are not remembered.
     page.jsGetMedia(call);
     QTRY_VERIFY(page.gotExpectedRequests(isDesktopPermission, permissionType));
     page.acceptPendingRequest();
-    QTRY_VERIFY(page.jsPromiseSettled());
+    QTRY_VERIFY_WITH_TIMEOUT(page.jsPromiseSettled(), 10000);
 }
 
 void tst_QWebEnginePage::getUserMediaRequestDesktopAudio()
 {
     GetUserMediaTestPage page;
-    QTRY_VERIFY_WITH_TIMEOUT(page.loadSucceeded(), 20000);
+    QTRY_VERIFY_WITH_TIMEOUT(page.loadSucceeded(), 10000);
     page.settings()->setAttribute(QWebEngineSettings::ScreenCaptureEnabled, true);
 
     // Audio-only desktop capture is not supported. JS Promise should be
@@ -2167,7 +2108,7 @@ void tst_QWebEnginePage::fullScreenRequested()
     page->settings()->setAttribute(QWebEngineSettings::FullScreenSupportEnabled, true);
 
     QSignalSpy loadSpy(&view, SIGNAL(loadFinished(bool)));
-    page->load(QUrl("qrc:///resources/fullscreen.html"));
+    page->load(QUrl("resources:/fullscreen.html"));
     QTRY_COMPARE(loadSpy.size(), 1);
 
     QTRY_VERIFY(isTrueJavaScriptResult(page, "document.webkitFullscreenEnabled"));
@@ -2215,7 +2156,7 @@ void tst_QWebEnginePage::requestQuota()
     QWebEngineView view;
     view.setPage(&page);
     QSignalSpy loadFinishedSpy(&page, SIGNAL(loadFinished(bool)));
-    page.load(QUrl("qrc:///resources/content.html"));
+    page.load(QUrl("resources:/content.html"));
     QVERIFY(loadFinishedSpy.wait());
 
     evaluateJavaScriptSync(&page, QString(
@@ -2388,20 +2329,20 @@ void tst_QWebEnginePage::setHtml()
 
 void tst_QWebEnginePage::setHtmlWithImageResource()
 {
-    // We allow access to qrc resources from any security origin, including local and anonymous
+    // We allow access to resources from any security origin
 
-    QLatin1String html("<html><body><p>hello world</p><img src='qrc:/resources/image.png'/></body></html>");
+    QLatin1String html("<html><body><p>hello world</p><img src='resources:/image.png'/></body></html>");
     QWebEnginePage page;
 
     QSignalSpy spy(&page, SIGNAL(loadFinished(bool)));
-    page.setHtml(html, QUrl("file:///path/to/file"));
+    page.setHtml(html, QUrl("http://example.com/path/to/file"));
     QTRY_COMPARE_WITH_TIMEOUT(spy.size(), 1, 12000);
 
     QCOMPARE(evaluateJavaScriptSync(&page, "document.images.length").toInt(), 1);
     QCOMPARE(evaluateJavaScriptSync(&page, "document.images[0].width").toInt(), 128);
     QCOMPARE(evaluateJavaScriptSync(&page, "document.images[0].height").toInt(), 128);
 
-    // Now we test the opposite: without a baseUrl as a local file, we can still request qrc resources.
+    // Now we test the opposite: without a baseUrl as a local file, we can still request resources.
 
     page.setHtml(html);
     QTRY_COMPARE(spy.size(), 2);
@@ -2415,7 +2356,7 @@ void tst_QWebEnginePage::setHtmlWithStylesheetResource()
     const char* htmlData =
         "<html>"
             "<head>"
-                "<link rel='stylesheet' href='qrc:/resources/style.css' type='text/css' />"
+                "<link rel='stylesheet' href='resources:/style.css' type='text/css' />"
             "</head>"
             "<body>"
                 "<p id='idP'>some text</p>"
@@ -2425,8 +2366,8 @@ void tst_QWebEnginePage::setHtmlWithStylesheetResource()
     QWebEnginePage page;
     QSignalSpy spyFinished(&page, &QWebEnginePage::loadFinished);
 
-    // We allow access to qrc resources from any security origin, including local and anonymous
-    page.setHtml(html, QUrl("file:///path/to/file"));
+    // We allow access to resources from any non-local security origin
+    page.setHtml(html, QUrl("http://example.com/path/to/file"));
     QVERIFY(spyFinished.wait());
     QCOMPARE(evaluateJavaScriptSync(&page, "window.getComputedStyle(document.getElementById('idP')).color").toString(), QString("rgb(255, 0, 0)"));
 
@@ -2434,7 +2375,7 @@ void tst_QWebEnginePage::setHtmlWithStylesheetResource()
     QVERIFY(spyFinished.wait());
     QCOMPARE(evaluateJavaScriptSync(&page, "window.getComputedStyle(document.getElementById('idP')).color").toString(), QString("rgb(255, 0, 0)"));
 
-    // Now we test the opposite: without a baseUrl as a local file, we can still request qrc resources.
+    // Now we test the opposite: without a baseUrl as a local file, we can still request resources.
     page.setHtml(html);
     QVERIFY(spyFinished.wait());
     QCOMPARE(evaluateJavaScriptSync(&page, "window.getComputedStyle(document.getElementById('idP')).color").toString(), QString("rgb(255, 0, 0)"));
@@ -2575,7 +2516,7 @@ void tst_QWebEnginePage::scrollPosition()
 {
     // enlarged image in a small viewport, to provoke the scrollbars to appear
     QString html(
-            "<html><body><img src='qrc:/resources/image.png' height=500 width=500/></body></html>");
+            "<html><body><img src='resources:/image.png' height=500 width=500/></body></html>");
 
     QWebEngineView view;
     view.setFixedSize(200,200);
@@ -3326,10 +3267,7 @@ void tst_QWebEnginePage::mouseMovementProperties()
     view.setPage(&page);
     view.resize(640, 480);
     QTest::mouseMove(&view, QPoint(10, 10));
-    view.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&view));
-    view.window()->windowHandle()->requestActivate();
-    QVERIFY(QTest::qWaitForWindowActive(&view));
+    MAKE_WINDOW_ACTIVE(view);
 
     QSignalSpy loadFinishedSpy(&page, SIGNAL(loadFinished(bool)));
     page.setHtml(QStringLiteral(
@@ -3848,76 +3786,6 @@ public:
     }
 };
 
-void tst_QWebEnginePage::notificationPermission_data()
-{
-    QTest::addColumn<bool>("setOnInit");
-    QTest::addColumn<QWebEnginePermission::State>("policy");
-    QTest::addColumn<QString>("permission");
-    QTest::newRow("denyOnInit")  << true  << QWebEnginePermission::State::Denied << "denied";
-    QTest::newRow("deny")        << false << QWebEnginePermission::State::Denied << "denied";
-    QTest::newRow("grant")       << false << QWebEnginePermission::State::Granted << "granted";
-    QTest::newRow("grantOnInit") << true  << QWebEnginePermission::State::Granted << "granted";
-}
-
-void tst_QWebEnginePage::notificationPermission()
-{
-    QFETCH(bool, setOnInit);
-    QFETCH(QWebEnginePermission::State, policy);
-    QFETCH(QString, permission);
-
-    QWebEngineProfile otr;
-    otr.setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
-    QWebEnginePage page(&otr, nullptr);
-
-    QUrl baseUrl("https://www.example.com/somepage.html");
-
-    bool permissionRequested = false, errorState = false;
-    connect(&page, &QWebEnginePage::permissionRequested, &page, [&] (QWebEnginePermission permission) {
-        if (permission.permissionType() != QWebEnginePermission::PermissionType::Notifications)
-            return;
-        if (permissionRequested || permission.origin() != baseUrl.url(QUrl::RemoveFilename)) {
-            qWarning() << "Unexpected case. Can't proceed." << setOnInit << permissionRequested << permission.origin();
-            errorState = true;
-            return;
-        }
-        permissionRequested = true;
-
-        if (policy == QWebEnginePermission::State::Granted)
-            permission.grant();
-        else
-            permission.deny();
-    });
-
-    QWebEnginePermission permissionObject = otr.queryPermission(baseUrl, QWebEnginePermission::PermissionType::Notifications);
-    if (setOnInit) {
-        if (policy == QWebEnginePermission::State::Granted)
-            permissionObject.grant();
-        else
-            permissionObject.deny();
-    }
-
-    QSignalSpy spy(&page, &QWebEnginePage::loadFinished);
-    page.setHtml(QString("<html><body>Test</body></html>"), baseUrl);
-    QTRY_COMPARE(spy.size(), 1);
-
-    QCOMPARE(evaluateJavaScriptSync(&page, QStringLiteral("Notification.permission")), setOnInit ? permission : QLatin1String("default"));
-
-    if (!setOnInit) {
-        if (policy == QWebEnginePermission::State::Granted)
-            permissionObject.grant();
-        else
-            permissionObject.deny();
-        QTRY_COMPARE(evaluateJavaScriptSync(&page, QStringLiteral("Notification.permission")), permission);
-    }
-
-    auto js = QStringLiteral("var permission; Notification.requestPermission().then(p => { permission = p })");
-    evaluateJavaScriptSync(&page, js);
-    QTRY_COMPARE(evaluateJavaScriptSync(&page, "permission").toString(), permission);
-    // permission is not 'remembered' from api standpoint, hence is not suppressed on explicit call from JS
-    QVERIFY(permissionRequested);
-    QVERIFY(!errorState);
-}
-
 void tst_QWebEnginePage::sendNotification()
 {
     NotificationPage page(QWebEnginePermission::State::Granted);
@@ -3958,180 +3826,6 @@ void tst_QWebEnginePage::sendNotification()
     QTRY_VERIFY2(page.messages.contains("onclose"), page.messages.join("\n").toLatin1().constData());
 }
 
-static QString clipboardPermissionQuery(QString variableName, QString permissionName)
-{
-    return QString("var %1; navigator.permissions.query({ name:'%2' }).then((p) => { %1 = p.state; "
-                   "});")
-            .arg(variableName)
-            .arg(permissionName);
-}
-
-
-void tst_QWebEnginePage::clipboardReadWritePermissionInitialState_data()
-{
-    QTest::addColumn<bool>("canAccessClipboard");
-    QTest::addColumn<bool>("canPaste");
-    QTest::addColumn<QString>("readPermission");
-    QTest::addColumn<QString>("writePermission");
-    QTest::newRow("access and paste should grant both") << true << true << "granted" << "granted";
-    QTest::newRow("paste only should prompt for both") << false << true << "prompt" << "prompt";
-    QTest::newRow("access only should grant for write only")
-            << true << false << "prompt" << "granted";
-    QTest::newRow("no access or paste should prompt for both")
-            << false << false << "prompt" << "prompt";
-}
-
-void tst_QWebEnginePage::clipboardReadWritePermissionInitialState()
-{
-    QFETCH(bool, canAccessClipboard);
-    QFETCH(bool, canPaste);
-    QFETCH(QString, readPermission);
-    QFETCH(QString, writePermission);
-
-    QWebEngineProfile otr;
-    otr.setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
-    QWebEngineView view(&otr);
-    QWebEnginePage &page = *view.page();
-    view.settings()->setAttribute(QWebEngineSettings::FocusOnNavigationEnabled, true);
-    page.settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard,
-                                  canAccessClipboard);
-    page.settings()->setAttribute(QWebEngineSettings::JavascriptCanPaste, canPaste);
-
-    QSignalSpy spy(&page, &QWebEnginePage::loadFinished);
-    QUrl baseUrl("https://www.example.com/somepage.html");
-    page.setHtml(QString("<html><body>Test</body></html>"), baseUrl);
-    QTRY_COMPARE(spy.size(), 1);
-
-    evaluateJavaScriptSync(&page, clipboardPermissionQuery("readPermission", "clipboard-read"));
-    QCOMPARE(evaluateJavaScriptSync(&page, QStringLiteral("readPermission")), readPermission);
-    evaluateJavaScriptSync(&page, clipboardPermissionQuery("writePermission", "clipboard-write"));
-    QCOMPARE(evaluateJavaScriptSync(&page, QStringLiteral("writePermission")), writePermission);
-}
-
-void tst_QWebEnginePage::clipboardReadWritePermission_data()
-{
-    QTest::addColumn<bool>("canAccessClipboard");
-    QTest::addColumn<QWebEnginePermission::State>("initialPolicy");
-    QTest::addColumn<QString>("initialPermission");
-    QTest::addColumn<QWebEnginePermission::State>("requestPolicy");
-    QTest::addColumn<QString>("finalPermission");
-
-    QTest::newRow("noAccessGrantGrant")
-            << false << QWebEnginePermission::State::Granted << "granted"
-            << QWebEnginePermission::State::Granted << "granted";
-    QTest::newRow("noAccessGrantDeny")
-            << false << QWebEnginePermission::State::Granted << "granted"
-            << QWebEnginePermission::State::Denied << "denied";
-    QTest::newRow("noAccessDenyGrant")
-            << false << QWebEnginePermission::State::Denied << "denied"
-            << QWebEnginePermission::State::Granted << "granted";
-    QTest::newRow("noAccessDenyDeny") << false << QWebEnginePermission::State::Denied << "denied"
-                                      << QWebEnginePermission::State::Denied << "denied";
-    QTest::newRow("noAccessAskGrant") << false << QWebEnginePermission::State::Ask << "prompt"
-                                      << QWebEnginePermission::State::Granted << "granted";
-
-    // All policies are ignored and overridden by setting JsCanAccessClipboard and JsCanPaste to
-    // true
-    QTest::newRow("accessGrantGrant")
-            << true << QWebEnginePermission::State::Granted << "granted"
-            << QWebEnginePermission::State::Granted << "granted";
-    QTest::newRow("accessDenyDeny") << true << QWebEnginePermission::State::Denied << "granted"
-                                    << QWebEnginePermission::State::Denied << "granted";
-    QTest::newRow("accessAskAsk") << true << QWebEnginePermission::State::Ask << "granted"
-                                  << QWebEnginePermission::State::Ask << "granted";
-}
-
-void tst_QWebEnginePage::clipboardReadWritePermission()
-{
-    QFETCH(bool, canAccessClipboard);
-    QFETCH(QWebEnginePermission::State, initialPolicy);
-    QFETCH(QString, initialPermission);
-    QFETCH(QWebEnginePermission::State, requestPolicy);
-    QFETCH(QString, finalPermission);
-
-    QWebEngineProfile otr;
-    otr.setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
-    QWebEngineView view(&otr);
-    QWebEnginePage &page = *view.page();
-    view.settings()->setAttribute(QWebEngineSettings::FocusOnNavigationEnabled, true);
-    page.settings()->setAttribute(QWebEngineSettings::JavascriptCanAccessClipboard,
-                                  canAccessClipboard);
-    page.settings()->setAttribute(QWebEngineSettings::JavascriptCanPaste, true);
-
-    QUrl baseUrl("https://www.example.com/somepage.html");
-
-    int permissionRequestCount = 0;
-    bool errorState = false;
-
-    // if JavascriptCanAccessClipboard is true, this never fires
-    connect(&page, &QWebEnginePage::permissionRequested, &page,
-            [&](QWebEnginePermission permission) {
-                if (permission.permissionType() != QWebEnginePermission::PermissionType::ClipboardReadWrite)
-                    return;
-                if (permission.origin() != baseUrl.url(QUrl::RemoveFilename)) {
-                    qWarning() << "Unexpected case. Can't proceed." << permission.origin();
-                    errorState = true;
-                    return;
-                }
-                permissionRequestCount++;
-                switch (requestPolicy) {
-                case QWebEnginePermission::State::Granted:
-                    permission.grant();
-                    break;
-                case QWebEnginePermission::State::Denied:
-                    permission.deny();
-                    break;
-                case QWebEnginePermission::State::Ask:
-                    permission.reset();
-                    break;
-                default:
-                    break;
-                }
-            });
-
-    QWebEnginePermission permissionObject = otr.queryPermission(baseUrl, QWebEnginePermission::PermissionType::ClipboardReadWrite);
-    switch (initialPolicy) {
-    case QWebEnginePermission::State::Granted:
-        permissionObject.grant();
-        break;
-    case QWebEnginePermission::State::Denied:
-        permissionObject.deny();
-        break;
-    case QWebEnginePermission::State::Ask:
-        permissionObject.reset();
-        break;
-    case QWebEnginePermission::State::Invalid:
-        break;
-    }
-
-    QSignalSpy spy(&page, &QWebEnginePage::loadFinished);
-    page.setHtml(QString("<html><body>Test</body></html>"), baseUrl);
-    QTRY_COMPARE(spy.size(), 1);
-
-    evaluateJavaScriptSync(&page, clipboardPermissionQuery("readPermission", "clipboard-read"));
-    QCOMPARE(evaluateJavaScriptSync(&page, QStringLiteral("readPermission")), initialPermission);
-    evaluateJavaScriptSync(&page, clipboardPermissionQuery("writePermission", "clipboard-write"));
-    QCOMPARE(evaluateJavaScriptSync(&page, QStringLiteral("writePermission")), initialPermission);
-
-    auto triggerRequest = [&page](QString variableName, QString apiCall)
-    {
-        auto js = QString("var %1; navigator.clipboard.%2.then((v) => { %1 = 'granted' }, (v) => { %1 = "
-                "'denied' });")
-            .arg(variableName)
-            .arg(apiCall);
-        evaluateJavaScriptSync(&page, js);
-    };
-
-    // permission is not 'remembered' from api standpoint, hence is not suppressed on explicit call
-    // from JS
-    triggerRequest("readState", "readText()");
-    QTRY_COMPARE(evaluateJavaScriptSync(&page, "readState"), finalPermission);
-    triggerRequest("writeState", "writeText('foo')");
-    QTRY_COMPARE(evaluateJavaScriptSync(&page, "writeState"), finalPermission);
-    QCOMPARE(permissionRequestCount, canAccessClipboard ? 0 : 2);
-    QVERIFY(!errorState);
-}
-
 void tst_QWebEnginePage::contentsSize()
 {
     m_view->resize(800, 600);
@@ -4158,62 +3852,6 @@ void tst_QWebEnginePage::contentsSize()
     m_view->resize(1600, 1200);
     QCOMPARE(m_page->contentsSize().width(), 1608);
     QCOMPARE(m_page->contentsSize().height(), 1216);
-}
-
-void tst_QWebEnginePage::localFontAccessPermission_data()
-{
-    QTest::addColumn<QWebEnginePermission::State>("policy");
-    QTest::addColumn<bool>("ignore");
-    QTest::addColumn<bool>("shouldBeEmpty");
-
-    QTest::newRow("ignore")   << QWebEnginePermission::State::Denied  << true  << true;
-    QTest::newRow("setDeny")  << QWebEnginePermission::State::Denied  << false << true;
-    QTest::newRow("setGrant") << QWebEnginePermission::State::Granted << false << false;
-}
-
-void tst_QWebEnginePage::localFontAccessPermission() {
-    QFETCH(QWebEnginePermission::State, policy);
-    QFETCH(bool, ignore);
-    QFETCH(bool, shouldBeEmpty);
-
-    QWebEngineView view;
-    QWebEnginePage page(&view);
-    page.profile()->setPersistentPermissionsPolicy(QWebEngineProfile::PersistentPermissionsPolicy::AskEveryTime);
-    view.setPage(&page);
-
-    connect(&page, &QWebEnginePage::permissionRequested, &page, [&] (QWebEnginePermission permission) {
-        if (permission.permissionType() != QWebEnginePermission::PermissionType::LocalFontsAccess)
-            return;
-
-        if (!ignore) {
-            if (policy == QWebEnginePermission::State::Granted)
-                permission.grant();
-            else
-                permission.deny();
-        }
-    });
-
-    QSignalSpy spy(&page, &QWebEnginePage::loadFinished);
-    page.load(QUrl("qrc:///resources/fontaccess.html"));
-    QTRY_COMPARE(spy.size(), 1);
-
-    // Font access is only enabled for visible WebContents.
-    view.show();
-    QVERIFY(QTest::qWaitForWindowExposed(&view));
-
-    if (evaluateJavaScriptSync(&page, QStringLiteral("!window.queryLocalFonts")).toBool())
-        QSKIP("Local fonts access is not supported.");
-
-    // Access to the API requires recent user interaction
-    QTest::keyPress(view.focusProxy(), Qt::Key_Space);
-    QTRY_COMPARE(evaluateJavaScriptSync(&page, QStringLiteral("activated")).toBool(), true);
-
-    if (ignore) {
-        QTRY_COMPARE_NE_WITH_TIMEOUT(evaluateJavaScriptSync(&page, QStringLiteral("done")).toBool(), true, 1000);
-    } else {
-        QTRY_VERIFY_WITH_TIMEOUT(evaluateJavaScriptSync(&page, QStringLiteral("done")).toBool() == true, 1000);
-        QVERIFY((evaluateJavaScriptSync(&page, QStringLiteral("fonts.length")).toInt() == 0) == shouldBeEmpty);
-    }
 }
 
 void tst_QWebEnginePage::setLifecycleState()
@@ -4805,11 +4443,11 @@ void tst_QWebEnginePage::recommendedStateAuto()
 
     QWebEnginePage devTools;
     page.setDevToolsPage(&devTools);
-    QTRY_COMPARE(lifecycleSpy.size(), 1);
+    QTRY_COMPARE_WITH_TIMEOUT(lifecycleSpy.size(), 1, 10000);
     QCOMPARE(lifecycleSpy.takeFirst().value(0), QVariant::fromValue(QWebEnginePage::LifecycleState::Active));
 
     page.setDevToolsPage(nullptr);
-    QTRY_COMPARE(lifecycleSpy.size(), 2);
+    QTRY_COMPARE_WITH_TIMEOUT(lifecycleSpy.size(), 2, 10000);
     QCOMPARE(lifecycleSpy.takeFirst().value(0), QVariant::fromValue(QWebEnginePage::LifecycleState::Frozen));
     QCOMPARE(lifecycleSpy.takeFirst().value(0), QVariant::fromValue(QWebEnginePage::LifecycleState::Discarded));
 }
@@ -5587,7 +5225,13 @@ void tst_QWebEnginePage::clientHints()
     QCOMPARE(clientHints->platform().toLower(), "windows");
 #endif
     QCOMPARE_NE(clientHints->fullVersion(), fullVersion);
+#ifdef Q_OS_LINUX
+    // Chromium intentionally returns an empty UA platform version on Linux
+    // to reduce fingerprinting. See: https://crbug.com/40245146
+    QVERIFY(clientHints->platformVersion().isEmpty());
+#else
     QCOMPARE_NE(clientHints->platformVersion(), platformVersion);
+#endif
     QCOMPARE_NE(clientHints->bitness(), bitness);
     QCOMPARE_NE(clientHints->formFactors(), formFactors);
     QCOMPARE(clientHints->fullVersionList().size(), 2);

@@ -38,7 +38,7 @@ public:
     static void BindPrintManagerHost(mojo::PendingAssociatedReceiver<printing::mojom::PrintManagerHost> receiver,
                                      content::RenderFrameHost *rfh);
 
-    typedef base::OnceCallback<void(QSharedPointer<QByteArray> result)> PrintToPDFCallback;
+    typedef base::OnceCallback<void(std::shared_ptr<QByteArray> result)> PrintToPDFCallback;
     typedef base::OnceCallback<void(bool success)> PrintToPDFFileCallback;
 
     // Method to print a page to a Pdf document with page size \a pageSize in location \a filePath.
@@ -67,8 +67,7 @@ protected:
     void SetupScriptedPrintPreview(SetupScriptedPrintPreviewCallback callback) override;
     void ShowScriptedPrintPreview(bool source_is_modifiable) override;
     void RequestPrintPreview(printing::mojom::RequestPrintPreviewParamsPtr params) override;
-    void CheckForCancel(int32_t preview_ui_id,
-                        int32_t request_id,
+    void CheckForCancel(const base::UnguessableToken &, int32_t request_id,
                         CheckForCancelCallback callback) override;
     void MetafileReadyForPrinting(printing::mojom::DidPreviewDocumentParamsPtr params,
                                   int32_t preview_ui_id) override;
@@ -84,7 +83,7 @@ private:
     base::FilePath m_pdfOutputPath;
     PrintToPDFCallback m_pdfPrintCallback;
     PrintToPDFFileCallback m_pdfSaveCallback;
-    base::Value::Dict m_printSettings;
+    base::DictValue m_printSettings;
 
     friend class content::WebContentsUserData<PrintViewManagerQt>;
 };

@@ -15,6 +15,8 @@
 #include "content/public/browser/file_system_access_permission_context.h"
 #include "content/public/browser/global_routing_id.h"
 
+#include <map>
+
 namespace content {
 class BrowserContext;
 }
@@ -66,6 +68,10 @@ public:
     content::BrowserContext *profile() const { return m_profile; }
 
     void PermissionGrantDestroyed(FileSystemAccessPermissionGrantQt *);
+
+    void NotifyEntryModified(const url::Origin&, const content::PathInfo&) override;
+
+    void NotifyEntryRemoved(const url::Origin&, const content::PathInfo&) override;
 
 private:
     class PermissionGrantImpl;

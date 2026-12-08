@@ -14,8 +14,11 @@ set(buildDir "${CMAKE_CURRENT_BINARY_DIR}")
 #  PDF MODULE
 ##
 
+qt_webengine_set_apple_archiver_flags()
+
 qt_internal_add_module(Pdf
     SOURCES
+        compat/removed_api.cpp
         qpdfbookmarkmodel.cpp qpdfbookmarkmodel.h
         qpdfdocument.cpp qpdfdocument.h qpdfdocument_p.h
         qpdfdocumentrenderoptions.h
@@ -27,6 +30,8 @@ qt_internal_add_module(Pdf
         qpdfsearchmodel.cpp qpdfsearchmodel.h qpdfsearchmodel_p.h
         qpdfselection.cpp qpdfselection.h qpdfselection_p.h
         qtpdfglobal.h qtpdfglobal_p.h
+    NO_PCH_SOURCES
+        compat/removed_api.cpp
     INCLUDE_DIRECTORIES
         ../3rdparty/chromium
     DEFINES
@@ -142,6 +147,7 @@ foreach(arch ${archs})
           v8_use_external_startup_data=false
           build_with_tflite_lib=false
           webnn_use_tflite=false
+          use_cxx23=false
         )
 
         if(LINUX OR ANDROID)
@@ -166,10 +172,6 @@ foreach(arch ${archs})
                 ARGS use_system_libopenjpeg2
                 CONDITION QT_FEATURE_webengine_system_libopenjpeg2
             )
-            extend_gn_list(gnArgArg
-                ARGS is_gcc_legacy
-                CONDITION QT_FEATURE_webengine_gcc_legacy_support
-            )
          endif()
         if(MACOS)
             list(APPEND gnArgArg angle_enable_vulkan=false)
@@ -189,6 +191,15 @@ foreach(arch ${archs})
               ARGS qt_uses_static_runtime
               CONDITION QT_FEATURE_pdf_static_runtime
           )
+        endif()
+        if(OHOS)
+            # QtPdf uses pdfium directly and needs neither blink nor Chromium's
+            # in-tree PDF viewer. iOS gets these off via the chromium defaults
+            # (!is_ios); OHOS is not, so disable them here.
+            list(APPEND gnArgArg
+                use_blink=false
+                enable_pdf=false
+            )
         endif()
 
         extend_gn_list(gnArgArg

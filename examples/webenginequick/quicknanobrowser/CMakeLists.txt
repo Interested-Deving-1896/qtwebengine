@@ -8,8 +8,6 @@ if(NOT DEFINED INSTALL_EXAMPLESDIR)
     set(INSTALL_EXAMPLESDIR "examples")
 endif()
 
-set(INSTALL_EXAMPLEDIR "${INSTALL_EXAMPLESDIR}/webenginequick/quicknanobrowser")
-
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Qml Quick WebEngineQuick)
 
 qt_standard_project_setup(REQUIRES 6.8)
@@ -39,15 +37,27 @@ target_link_libraries(quicknanobrowser PUBLIC
     Qt::WebEngineQuick
 )
 
+set_source_files_properties(BrowserManager.qml
+    PROPERTIES QT_QML_SINGLETON_TYPE TRUE
+)
+
 qt_add_qml_module(quicknanobrowser
     URI BrowserUtils
     QML_FILES
+        ActionManager.qml
         ApplicationRoot.qml
+        BrowserManager.qml
         BrowserDialog.qml
+        BrowserTab.qml
         BrowserWindow.qml
+        BrowserStackLayout.qml
+        BrowserTabBar.qml
+        WebToolBar.qml
         DownloadView.qml
         FindBar.qml
         FullScreenNotification.qml
+        PermissionDialog.qml
+        SslDialog.qml
         WebAuthDialog.qml
     SOURCES
         utils.h
@@ -58,11 +68,12 @@ qt_add_qml_module(quicknanobrowser
         icons/3rdparty/view-refresh.png
 )
 
-if(TARGET Qt::Widgets)
-    target_link_libraries(quicknanobrowser PUBLIC
-        Qt::Widgets
-    )
-endif()
+qt_add_resources(quicknanobrowser "resources"
+    PREFIX
+        "/"
+    FILES
+        qtquickcontrols2.conf
+)
 
 if (APPLE)
     set_target_properties(quicknanobrowser PROPERTIES
@@ -81,6 +92,12 @@ if (APPLE)
         )
     endif()
 endif()
+
+install(TARGETS quicknanobrowser
+    BUNDLE DESTINATION .
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+)
 
 qt_generate_deploy_qml_app_script(
     TARGET quicknanobrowser

@@ -1,5 +1,6 @@
 // Copyright (C) 2016 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 /*
  * Copyright (C) 2006 Nikolas Zimmermann <zimmermann@kde.org>
@@ -173,14 +174,7 @@ static quint32 nativeKeyCodeForKeyEvent(const QKeyEvent *ev)
     // Cygwin/X, etc). Also evdev key codes are *not* supported for the same
     // reason.
 #if defined(Q_OS_WINDOWS)
-    if (keyboardDriver() == KeyboardDriver::Windows) {
-        // see GetScanCodeFromLParam in events_win_utils.cc:
-        quint32 scancode = ev->nativeScanCode() & 0xff;
-        if (ev->nativeScanCode() & 0x100)
-            scancode |= 0xe000;
-        return scancode;
-    }
-    return 0;
+    return keyboardDriver() == KeyboardDriver::Windows ? ev->nativeScanCode() : 0;
 #elif defined(Q_OS_MACOS)
     return keyboardDriver() == KeyboardDriver::Cocoa ? ev->nativeVirtualKey() : 0;
 #elif defined(Q_OS_LINUX)
@@ -195,7 +189,7 @@ static quint32 nativeKeyCodeForKeyEvent(const QKeyEvent *ev)
 
 static int windowsKeyCodeForQtKey(int qtKey, bool isKeypad)
 {
-    // Determine wheter the event comes from the keypad
+    // Determine whether the event comes from the keypad
     if (isKeypad) {
         switch (qtKey) {
         case Qt::Key_0:

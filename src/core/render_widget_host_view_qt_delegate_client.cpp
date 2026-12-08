@@ -1,5 +1,6 @@
 // Copyright (C) 2020 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "render_widget_host_view_qt_delegate_client.h"
 
@@ -175,6 +176,10 @@ public:
 
     int GetButtonState() const override { return 0; }
 
+    // Qt touch events provide a valid touch contact area. Report native touch-major
+    // support so Chromium does not enlarge the touch slop for zero touch-major input.
+    bool HasNativeTouchMajor(size_t) const override { return true; }
+
 private:
     QList<TouchPoint> touchPoints;
     base::TimeTicks eventTime;
@@ -214,7 +219,7 @@ void RenderWidgetHostViewQtDelegateClient::visualPropertiesChanged()
         return;
 
     QRect oldViewRect = m_viewRectInDips;
-    m_viewRectInDips = delegate->viewGeometry().toAlignedRect();
+    m_viewRectInDips = delegate->viewGeometry().toRect();
 
     QRect oldWindowRect = m_windowRectInDips;
     m_windowRectInDips = delegate->windowGeometry();
@@ -355,7 +360,11 @@ QVariant RenderWidgetHostViewQtDelegateClient::inputMethodQuery(Qt::InputMethodQ
 {
     switch (query) {
     case Qt::ImEnabled:
-        return QVariant(m_rwhv->getTextInputType() != ui::TEXT_INPUT_TYPE_NONE);
+        if (const auto *state = m_rwhv->getTextInputState()) {
+            return QVariant(state->mode != ui::TEXT_INPUT_MODE_NONE
+                            && state->type != ui::TEXT_INPUT_TYPE_NONE);
+        }
+        return QVariant(false);
     case Qt::ImFont:
         // TODO: Implement this
         return QVariant();
@@ -387,8 +396,7 @@ QVariant RenderWidgetHostViewQtDelegateClient::inputMethodQuery(Qt::InputMethodQ
         // TODO: Implement this
         return QVariant(); // No limit.
     case Qt::ImHints:
-        return int(toQtInputMethodHints(m_rwhv->getTextInputType()) | Qt::ImhNoPredictiveText
-                   | Qt::ImhNoTextHandles | Qt::ImhNoEditMenu);
+        return static_cast<int>(m_rwhv->inputMethodHints());
     default:
         return QVariant();
     }
@@ -440,10 +448,18 @@ void RenderWidgetHostViewQtDelegateClient::handlePointerEvent(T *event)
     webEvent.movement_y = event->globalPosition().y() - m_previousMousePosition.y();
     webEvent.is_raw_movement_event = true;
 
+
+#if !defined(Q_OS_MACOS)
+    // Keep the hidden cursor at the locked position by warping it back after every move.
+    // Not on macOS: there QCursor::setPos() posts a CGEvent, which is dropped unless the
+    // application has been granted Accessibility permission. The cursor is frozen with
+    // setCursorLocked() instead and movement comes from PointerLockEventFilter.
     if (m_rwhv->IsPointerLocked())
         QCursor::setPos(m_previousMousePosition);
     else
+#endif
         m_previousMousePosition = event->globalPosition().toPoint();
+    m_lastMouseLocalPosition = event->position();
 
     if (m_imeInProgress && webEvent.GetType() == blink::WebInputEvent::Type::kMouseDown) {
         m_imeInProgress = false;
@@ -470,6 +486,23 @@ void RenderWidgetHostViewQtDelegateClient::handleMouseEvent(QMouseEvent *event)
         m_mouseButtonPressed--;
 
     handlePointerEvent<QMouseEvent>(event);
+}
+
+void RenderWidgetHostViewQtDelegateClient::handleLockedMouseMove(const QPointF &movement)
+{
+    if (!m_rwhv->IsPointerLocked())
+        return;
+
+    QMouseEvent event(QEvent::MouseMove, m_lastMouseLocalPosition, QPointF(m_previousMousePosition),
+                      Qt::NoButton, QGuiApplication::mouseButtons(),
+                      QGuiApplication::keyboardModifiers());
+    blink::WebMouseEvent webEvent = WebEventFactory::toWebMouseEvent(&event);
+    webEvent.movement_x = movement.x();
+    webEvent.movement_y = movement.y();
+    webEvent.is_raw_movement_event = true;
+
+    if (m_rwhv->host()->delegate() && m_rwhv->host()->delegate()->GetInputEventRouter())
+        m_rwhv->host()->delegate()->GetInputEventRouter()->RouteMouseEvent(m_rwhv, &webEvent, ui::LatencyInfo());
 }
 
 void RenderWidgetHostViewQtDelegateClient::handleKeyEvent(QKeyEvent *event)
@@ -730,6 +763,13 @@ void RenderWidgetHostViewQtDelegateClient::handleGestureEvent(QNativeGestureEven
 
 void RenderWidgetHostViewQtDelegateClient::handleHoverEvent(QHoverEvent *event)
 {
+    // Don't forward hover events during an active touch sequence.
+    // Qt Quick delivers hover events for touch points, and these get converted
+    // to WebMouseEvent with no button pressed, which causes Chromium's compositor
+    // to cancel active scrollbar drags (QTBUG-136619).
+    if (m_touchMotionStarted)
+        return;
+
     auto *hostDelegate = m_rwhv->host()->delegate();
     if (hostDelegate && hostDelegate->GetInputEventRouter()) {
         auto webEvent = WebEventFactory::toWebMouseEvent(event);
@@ -880,7 +920,7 @@ void RenderWidgetHostViewQtDelegateClient::handleInputMethodEvent(QInputMethodEv
 
     m_receivedEmptyImeEvent = false;
 
-    // Finish compostion: insert or erase text.
+    // Finish composition: insert or erase text.
     if (!commitString.isEmpty() || replacementLength > 0) {
         m_rwhv->host()->ImeCommitText(toString16(commitString), underlines, replacementRange, 0);
         m_imeInProgress = false;
@@ -919,10 +959,12 @@ void RenderWidgetHostViewQtDelegateClient::clearPreviousTouchMotionState()
 void RenderWidgetHostViewQtDelegateClient::selectionChanged()
 {
     m_rwhv->resetInputManagerState();
-    ui::TextInputType type = m_rwhv->getTextInputType();
-    content::TextInputManager *text_input_manager = m_rwhv->GetTextInputManager();
 
-    // Handle text selection out of an input field
+    const content::TextInputManager *manager = m_rwhv->GetTextInputManager();
+    const ui::mojom::TextInputState *state = m_rwhv->getTextInputState();
+    ui::TextInputType type = state ? state->type : ui::TEXT_INPUT_TYPE_NONE;
+
+    // Handle text selection out of an editable field
     if (type == ui::TEXT_INPUT_TYPE_NONE) {
         if (m_rwhv->GetSelectedText().empty() && m_emptyPreviousSelection)
             return;
@@ -942,8 +984,8 @@ void RenderWidgetHostViewQtDelegateClient::selectionChanged()
         // RenderWidgetHostViewQt::OnUpdateTextInputStateCalled() does not update the cursor
         // position if the selection is cleared because TextInputState changes before the
         // TextSelection change.
-        Q_ASSERT(text_input_manager->GetTextInputState());
-        m_cursorPosition = text_input_manager->GetTextInputState()->selection.start();
+        Q_ASSERT(state);
+        m_cursorPosition = state->selection.start();
         m_rwhv->delegate()->inputMethodStateChanged(true /*editorVisible*/,
                                                     type == ui::TEXT_INPUT_TYPE_PASSWORD);
 
@@ -958,8 +1000,7 @@ void RenderWidgetHostViewQtDelegateClient::selectionChanged()
         return;
     }
 
-    const content::TextInputManager::TextSelection *selection =
-            text_input_manager->GetTextSelection();
+    const content::TextInputManager::TextSelection *selection = manager->GetTextSelection();
     if (!selection)
         return;
 
@@ -969,7 +1010,7 @@ void RenderWidgetHostViewQtDelegateClient::selectionChanged()
     int newAnchorPositionWithinSelection = 0;
     int newCursorPositionWithinSelection = 0;
 
-    if (text_input_manager->GetSelectionRegion()->anchor.type() == gfx::SelectionBound::RIGHT) {
+    if (manager->GetSelectionRegion()->anchor.type() == gfx::SelectionBound::RIGHT) {
         newAnchorPositionWithinSelection = selection->range().GetMax() - selection->offset();
         newCursorPositionWithinSelection = selection->range().GetMin() - selection->offset();
     } else {

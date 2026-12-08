@@ -1,5 +1,6 @@
 // Copyright (C) 2021 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "favicon_service_factory_qt.h"
 
@@ -93,7 +94,7 @@ std::unique_ptr<KeyedService> HistoryServiceFactoryQt::BuildServiceInstanceForBr
     Q_ASSERT(!context->IsOffTheRecord());
 
     std::unique_ptr<history::HistoryService> historyService(
-            new history::HistoryService(std::make_unique<HistoryClientQt>(), nullptr));
+            new history::HistoryService(std::make_unique<HistoryClientQt>(), nullptr, nullptr, nullptr));
     if (!historyService->Init(history::HistoryDatabaseParamsForPath(context->GetPath(), version_info::Channel::DEFAULT))) {
         return nullptr;
     }

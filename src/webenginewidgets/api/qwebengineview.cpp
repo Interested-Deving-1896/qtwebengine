@@ -650,8 +650,10 @@ void QWebEngineViewPrivate::focusContainer()
 void QWebEngineViewPrivate::unhandledKeyEvent(QKeyEvent *event)
 {
     Q_Q(QWebEngineView);
-    if (q->parentWidget())
-        QGuiApplication::sendEvent(q->parentWidget(), event);
+    if (q->parentWidget()) {
+        QSpontaneKeyEvent::makeSpontaneous(event);
+        qApp->notify(q->parentWidget(), event);
+    }
 }
 
 bool QWebEngineViewPrivate::passOnFocus(bool reverse)
@@ -849,7 +851,7 @@ QObject *QWebEngineViewPrivate::accessibilityParentObject()
     return q;
 }
 
-void QWebEngineViewPrivate::didPrintPage(QPrinter *&currentPrinter, QSharedPointer<QByteArray> result)
+QThread* QWebEngineViewPrivate::didPrintPage(QPrinter *&currentPrinter, std::shared_ptr<QByteArray> result)
 {
 #if QT_CONFIG(webengine_printing_and_pdf)
     Q_Q(QWebEngineView);
@@ -881,9 +883,11 @@ void QWebEngineViewPrivate::didPrintPage(QPrinter *&currentPrinter, QSharedPoint
     printerWorker->moveToThread(printerThread);
     QMetaObject::invokeMethod(printerWorker, "print");
 
+    return printerThread;
 #else
     Q_UNUSED(currentPrinter);
     Q_UNUSED(result);
+    return nullptr;
 #endif
 }
 
@@ -1479,15 +1483,18 @@ void QWebEngineView::printToPdf(const std::function<void(const QByteArray&)> &re
 /*!
     Renders the current content of the page into a temporary PDF document, then prints it using \a printer.
 
+
     The settings for creating and printing the PDF document will be retrieved from the \a printer
     object.
 
     When finished the signal printFinished() is emitted with the \c true for success or \c false for failure.
 
     It is the user's responsibility to ensure the \a printer remains valid until printFinished()
-    has been emitted.
+    has been emitted. If the page is destroyed before printFinished() is emitted, printing will
+    continue to run in the background for a short while. Users should ensure the printer remains
+    valid until its state is no longer active.
 
-    \note Printing runs on the browser process, which is by default not sandboxed.
+    \note Printing runs on the main process, which is by default not sandboxed.
 
     \note The data generation step of printing can be interrupted for a short period of time using
     the \l QWebEnginePage::Stop web action.
@@ -1509,10 +1516,13 @@ void QWebEngineView::print(QPrinter *printer)
 
     dPage->currentPrinter = printer;
     dPage->ensureInitialized();
-    std::function callback = [dPage](QSharedPointer<QByteArray> result) {
+    auto callback = [dPage](std::shared_ptr<QByteArray> result) {
         dPage->didPrintPage(std::move(result));
     };
-    dPage->adapter->printToPDFCallbackResult(std::move(callback), printer->pageLayout(),
+    QtPrivate::SlotObjUniquePtr slotCallback(
+            QtPrivate::makeCallableObject<void(*)(std::shared_ptr<QByteArray>)>(std::move(callback)));
+
+    dPage->adapter->printToPDFCallbackResult(std::move(slotCallback), printer->pageLayout(),
                                              printer->pageRanges(),
                                              printer->colorMode() == QPrinter::Color,
                                              QtWebEngineCore::WebContentsAdapter::kUseMainFrameId);

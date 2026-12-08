@@ -18,8 +18,9 @@
 #include "chrome/browser/ui/webui/device_log/device_log_ui.h"
 #include "chrome/browser/ui/webui/devtools/devtools_ui.h"
 #include "chrome/browser/ui/webui/net_internals/net_internals_ui.h"
-#include "chrome/browser/ui/webui/user_actions/user_actions_ui.h"
+#include "chrome/browser/ui/webui/usb_internals/usb_internals_ui.h"
 #include "chrome/common/url_constants.h"
+#include "components/webui/user_actions/user_actions_ui.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/common/url_utils.h"
 #include "extensions/buildflags/buildflags.h"
@@ -75,7 +76,6 @@ std::unique_ptr<WebUIController> NewWebUI(WebUI *web_ui, const GURL & /*url*/)
 WebUIFactoryFunction GetWebUIFactoryFunction(WebUI *web_ui, Profile *profile, const GURL &url)
 {
     Q_UNUSED(web_ui);
-    Q_UNUSED(profile);
     // This will get called a lot to check all URLs, so do a quick check of other
     // schemes to filter out most URLs.
     if (!content::HasWebUIScheme(url))
@@ -83,7 +83,7 @@ WebUIFactoryFunction GetWebUIFactoryFunction(WebUI *web_ui, Profile *profile, co
 
     // We must compare hosts only since some of the Web UIs append extra stuff
     // after the host name.
-    if (url.host_piece() == chrome::kChromeUINetInternalsHost)
+    if (url.host() == chrome::kChromeUINetInternalsHost)
         return &NewWebUI<NetInternalsUI>;
 
     if (url.SchemeIs(content::kChromeDevToolsScheme)) {
@@ -91,41 +91,45 @@ WebUIFactoryFunction GetWebUIFactoryFunction(WebUI *web_ui, Profile *profile, co
             return nullptr;
         return &NewWebUI<DevToolsUI>;
     }
-    if (url.host_piece() == chrome::kChromeUIAccessibilityHost)
+    if (url.host() == chrome::kChromeUIAccessibilityHost)
         return &NewWebUI<AccessibilityUI>;
 
-    if (url.host_piece() == chrome::kChromeUIUserActionsHost)
-        return &NewWebUI<UserActionsUI>;
+    if (url.host() == chrome::kChromeUIUserActionsHost)
+        return &NewWebUI<user_actions_ui::UserActionsUI>;
 
-    if (url.host_piece() == chrome::kChromeUIDeviceLogHost)
+    if (url.host() == chrome::kChromeUIDeviceLogHost)
         return &NewWebUI<chromeos::DeviceLogUI>;
 
-    if (url.host_piece() == chrome::kChromeUIVersionQtHost)
+    if (url.host() == chrome::kChromeUIUsbInternalsHost)
+        return &NewWebUI<UsbInternalsUI>;
+
+    if (url.host() == chrome::kChromeUIVersionQtHost)
         return &NewWebUI<VersionUIQt>;
 
-//    if (url.host_piece() == chrome::kChromeUIInspectHost)
+//    if (url.host() == chrome::kChromeUIInspectHost)
 //        return &NewWebUI<InspectUI>;
 //
 //#if defined(USE_NSS_CERTS) && defined(USE_AURA)
-//    if (url.host_piece() == chrome::kChromeUICertificateViewerHost)
+//    if (url.host() == chrome::kChromeUICertificateViewerHost)
 //        return &NewWebUI<CertificateViewerUI>;
 //#endif  // USE_NSS_CERTS && USE_AURA
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-    if (url.host_piece() == chrome::kChromeUIExtensionsHost)
+#if QT_CONFIG(webengine_extensions)
+    if (url.host() == chrome::kChromeUIExtensionsHost) {
         return &NewWebUI<ExtensionsUIQt>;
+    }
 #endif
 //#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
-//    if (url.host_piece() == chrome::kChromeUIPrintHost &&
+//    if (url.host() == chrome::kChromeUIPrintHost &&
 //        !profile->GetPrefs()->GetBoolean(prefs::kPrintPreviewDisabled)) {
 //        return &NewWebUI<PrintPreviewUI>;
 //    }
 //#endif
 #if QT_CONFIG(webengine_webrtc) && QT_CONFIG(webengine_extensions)
-    if (url.host_piece() == chrome::kChromeUIWebRtcLogsHost)
+    if (url.host() == chrome::kChromeUIWebRtcLogsHost)
         return &NewWebUI<WebRtcLogsUI>;
 #endif
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
-    if (url.host_piece() == chrome::kChromeUISandboxHost)
+    if (url.host() == chrome::kChromeUISandboxHost)
         return &NewWebUI<SandboxInternalsUI>;
 #endif
     return nullptr;

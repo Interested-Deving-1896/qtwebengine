@@ -1,5 +1,6 @@
 // Copyright (C) 2022 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "web_engine_settings.h"
 
@@ -19,6 +20,7 @@
 #include "ui/base/ui_base_switches.h"
 #include "ui/base/pointer/pointer_device.h"
 #include "ui/events/event_switches.h"
+#include "ui/native_theme/caption_style.h"
 #include "ui/native_theme/native_theme.h"
 
 #include <QFont>
@@ -108,6 +110,18 @@ bool WebEngineSettings::testAttribute(QWebEngineSettings::WebAttribute attr) con
     auto it = m_attributes.constFind(attr);
     if (it != m_attributes.constEnd())
         return *it;
+
+    // Setting either LocalContentCanAccessFileUrls and LocalContentCanAccessRemoteUrls implies the other default off
+    if (attr == QWebEngineSettings::LocalContentCanAccessFileUrls) {
+        auto it2 = m_attributes.constFind(QWebEngineSettings::LocalContentCanAccessRemoteUrls);
+        if (it2 != m_attributes.constEnd() && *it2)
+            return false;
+    }
+    if (attr == QWebEngineSettings::LocalContentCanAccessRemoteUrls) {
+        auto it2 = m_attributes.constFind(QWebEngineSettings::LocalContentCanAccessFileUrls);
+        if (it2 != m_attributes.constEnd() && *it2)
+            return false;
+    }
 
     if (parentSettings)
         return parentSettings->testAttribute(attr);
@@ -373,7 +387,6 @@ void WebEngineSettings::applySettingsToWebPreferences(blink::web_pref::WebPrefer
             testAttribute(QWebEngineSettings::JavascriptCanAccessClipboard);
     prefs->tabs_to_links = testAttribute(QWebEngineSettings::LinksIncludedInFocusChain);
     prefs->local_storage_enabled = testAttribute(QWebEngineSettings::LocalStorageEnabled);
-    prefs->databases_enabled = testAttribute(QWebEngineSettings::LocalStorageEnabled);
     prefs->allow_remote_access_from_local_urls =
             testAttribute(QWebEngineSettings::LocalContentCanAccessRemoteUrls);
     prefs->spatial_navigation_enabled = testAttribute(QWebEngineSettings::SpatialNavigationEnabled);
@@ -430,12 +443,14 @@ void WebEngineSettings::applySettingsToWebPreferences(blink::web_pref::WebPrefer
     // Set the theme colors. Based on chrome_content_browser_client.cc:
     const ui::NativeTheme *webTheme = ui::NativeTheme::GetInstanceForWeb();
     if (webTheme) {
-        switch (webTheme->GetPreferredColorScheme()) {
+        switch (webTheme->preferred_color_scheme()) {
           case ui::NativeTheme::PreferredColorScheme::kDark:
             prefs->preferred_color_scheme = blink::mojom::PreferredColorScheme::kDark;
             break;
           case ui::NativeTheme::PreferredColorScheme::kLight:
             prefs->preferred_color_scheme = blink::mojom::PreferredColorScheme::kLight;
+            break;
+          case ui::NativeTheme::PreferredColorScheme::kNoPreference:
             break;
         }
     }
@@ -448,8 +463,8 @@ void WebEngineSettings::applySettingsToWebPreferences(blink::web_pref::WebPrefer
     }
 
     // Apply system caption style.
-    if (!style && webTheme)
-        style = webTheme->GetSystemCaptionStyle();
+    if (!style)
+        style = ui::CaptionStyle::FromSystemSettings();
 
     if (style) {
         prefs->text_track_background_color = style->background_color;

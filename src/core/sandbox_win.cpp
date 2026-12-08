@@ -1,5 +1,6 @@
 // Copyright (C) 2021 The Qt Company Ltd.
 // SPDX-License-Identifier: LicenseRef-Qt-Commercial OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only
+// Qt-Security score:significant reason:default
 
 #include "qtwebenginecoreglobal_p.h"
 #include "sandbox/win/src/process_mitigations.h"
@@ -7,6 +8,7 @@
 
 #ifndef NDEBUG
 #include "base/command_line.h"
+#include "base/logging/logging_settings.h"
 #include "base/logging.h"
 #endif
 
